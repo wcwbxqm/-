@@ -104,7 +104,8 @@ def add_page(slide, n):
 
 
 def add_notes(slide, text):
-    slide.notes_slide.notes_text_frame.text = text
+    # 个人答辩版不写入演讲者备注。
+    return
 
 
 def add_box(slide, text, x, y, w, h, fill=PALE, line=BORDER, size=14,
@@ -257,7 +258,7 @@ add_text(
     s, 0.98, 3.05, 8.0, 1.5,
     [
         ("AI 智能应用实践课程项目", {"size": 20, "color": BLUE}),
-        ("答辩人：刘慧剑　刘凯琛　李林肖", {"size": 17, "color": MUTED, "space_after": 4}),
+        ("答辩人：刘慧剑", {"size": 17, "color": MUTED, "space_after": 4}),
         ("2026 年 12 月", {"size": 17, "color": MUTED}),
     ],
     space_after=8,
