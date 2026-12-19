@@ -33,7 +33,7 @@ const pages = [
   "学习报告",
   "复习设置",
 ];
-const ratings = ["忘记", "困难", "记得", "轻松"];
+const ratings = ["忘记", "勉强答对", "记得", "轻松"];
 let sub,
   report,
   plan,
@@ -188,18 +188,18 @@ function review() {
     total = done + tasks.length;
   const q = tasks[index];
   $("#body").innerHTML =
-    `<div class="banner">${wave()}<small>${esc(sub)}　/　${offset ? "明日预排 · " + plan.day : "今日进度"}</small><div><b>${offset ? total : done}</b><span>${offset ? "道练习" : " / " + total + " 道已完成"}</span></div>${offset ? "<small>随今日评分更新</small>" : bar(total ? done / total : 0)}</div>
-  ${total < plan.quota ? '<p class="notice">当前可安排 ' + total + " 道。请在题库补充答案，或录入带答案的例题。</p>" : ""}
+    `<div class="banner">${wave()}<small>${esc(sub)}　/　${offset ? "明天 · " + plan.day : "今日进度"}</small><div><b>${offset ? total : done}</b><span>${offset ? "道练习" : " / " + total + " 道"}</span></div>${offset ? "" : bar(total ? done / total : 0)}</div>
+  ${total < plan.quota ? '<p class="notice">可练习 ' + total + " 道，补充答案后可增加题量。</p>" : ""}
   ${
     !q
-      ? `<div class="panel"><h2>${done ? "已完成今日练习" : "暂时没有可复习的题目"}</h2><button class="primary spaced" onclick="go(${done ? 4 : 1})">${done ? "查看学习报告" : "录入题目"}</button></div>`
-      : `<div class="grid"><div class="panel list"><div class="between"><h2>练习清单</h2><small>剩余 ${tasks.length} 道</small></div>
-  <div class="queue">${tasks.map((v, i) => `<button class="task ${i === index ? "active" : ""}" onclick="index=${i};review()"><span class="num">${String(i + 1).padStart(2, "0")}</span><div><strong>${esc(v.topic)}</strong><small>${esc(v.reason)} · ${v.level}</small></div><em>›</em></button>`).join("")}</div>
+      ? `<div class="panel"><h2>${done ? "已完成今日练习" : "暂无练习"}</h2><button class="primary spaced" onclick="go(${done ? 4 : 1})">${done ? "查看学习报告" : "录入题目"}</button></div>`
+      : `<div class="grid"><div class="panel list"><div class="between"><h2>练习清单</h2></div>
+  <div class="queue">${tasks.map((v, i) => `<button class="task ${i === index ? "active" : ""}" onclick="index=${i};review()"><span class="num">${String(i + 1).padStart(2, "0")}</span><div><strong>${esc(v.topic)}</strong><small>${esc(v.reason)}</small></div><em>›</em></button>`).join("")}</div>
   ${plan.done.map((v) => `<div class="task"><span class="num ok">✓</span><small>${esc(v.topic)} · ${ratings[v.grade]}</small></div>`).join("")}</div>
-  <div class="panel problem"><div class="between"><div class="row">${chip(q.kind, q.kind === "错题" ? "warn" : "ok")}<strong>${esc(q.topic)}</strong></div><small>${esc(q.source)}</small></div>
+  <div class="panel problem"><div class="between"><div class="row">${chip(q.kind, q.kind === "错题" ? "warn" : "ok")}<strong>${esc(q.topic)}</strong></div><small>${esc(q.level)}</small></div>
   <div class="question">${esc(q.text)}</div>
   <div class="sep"></div><div class="between"><h3>复习顺序</h3><button class="link" onclick="trace(${q.id})">查看溯源 ↗</button></div>${chain(q.chain)}
-  <small>掌握估计 ${pct(q.mastery)}　·　${q.recall == null ? "未自评" : "留存估计 " + pct(q.recall)}</small>
+
   <div id="reveal" class="spaced"><button class="primary full" onclick="reveal()">查看参考答案</button></div></div></div>`
   }`;
   const active = $(".task.active");
@@ -211,11 +211,11 @@ function reveal() {
   const q = plan.tasks[index];
   $("#reveal").innerHTML =
     `<div class="answer"><strong>参考答案</strong>\n${esc(q.answer)}</div>${source(q)}
-  ${offset ? "<small>预排题目明天可评分</small>" : '<small>“困难”表示答对但不熟练。</small><div class="grades">' + ratings.map((v, i) => `<button onclick="lock(()=>grade(${q.id},${i}))">${v}</button>`).join("") + "</div>"}`;
+  ${offset ? "<small>明天可评分</small>" : '<div class="grades">' + ratings.map((v, i) => `<button onclick="lock(()=>grade(${q.id},${i}))">${v}</button>`).join("") + "</div>"}`;
 }
 async function grade(id, grade) {
   const r = await api("grade", { id, grade });
-  toast("已记录 · 知识掌握 " + pct(r.mastery) + " · 下次复习 " + r.due);
+  toast("下次复习　" + r.due);
   await go(0);
 }
 function source(q) {
@@ -226,23 +226,30 @@ function source(q) {
 async function trace(id) {
   const r = await api("trace/" + id),
     q = r.item;
-  modal(`<h2>错题溯源</h2><p>${esc(q.text)}</p><div class="row">${chip(q.mode)}${chip("匹配 " + pct(q.confidence))}${chip(q.level)}${q.cause !== "无" ? chip("可能错因 · " + q.cause, "warn") : ""}</div>
+  const visible = r.candidates.filter((v) => r.chain.includes(v.name));
+  visible.sort((a,b) => r.chain.indexOf(a.name) - r.chain.indexOf(b.name));
+  modal(`<h2>知识点溯源</h2><p>${esc(q.text)}</p>
+  <div class="row">${chip(q.level)}${q.cause !== "无" ? chip("可能错因 · " + q.cause, "warn") : ""}</div>
   <div class="sep"></div><h3>复习顺序</h3>${chain(r.chain)}
-  <small>先修点掌握估计低于 70% 时，按补漏分排序。</small>
-  ${r.candidates.map((v) => `<div class="entry"><div class="between"><b>${esc(v.name)}</b><strong>${v.score.toFixed(3)}</strong></div>${bar(v.score)}<small>掌握 ${pct(v.p)}　·　近 7 天错误 ${v.errors} 次　·　深度 ${v.depth}　·　路径强度 ${v.strength}</small></div>`).join("")}
-  <details><summary>评分公式与检索候选</summary><p>补漏分 = [0.6 × (1 − 掌握) + 0.25 × min(错误次数 / 3, 1) + 0.15 × 路径强度] × 0.88 的深度次方</p><small>本科目检索结果 · 匹配值仅供参考</small>
-  ${r.retrieval.map((v) => `<p>${esc(v.name)} · 融合分 ${v.score}<small>BM25 ${v.bm25} / 余弦 ${v.cosine} / 命中 ${esc(v.hits.join("、") || "字词片段")}</small></p>`).join("")}</details>`);
+  ${visible.map((v) => `<div class="entry"><div class="between"><b>${esc(v.name)}</b><span>掌握度 ${pct(v.p)}</span></div>${bar(v.p)}<small>近 7 天错 ${v.errors} 次</small></div>`).join("")}
+  <details><summary>溯源依据</summary>
+    <p>${esc(q.mode)} · ${esc(q.topic)} · 匹配度 ${pct(q.confidence)}</p>
+    <h3>先修候选</h3>
+    ${r.candidates.filter(v=>v.depth).map((v) => `<p>${esc(v.name)} · 补漏分 ${v.score.toFixed(3)}<small>深度 ${v.depth}　路径强度 ${v.strength}　掌握度 ${pct(v.p)}　近 7 天错 ${v.errors} 次</small></p>`).join("") || "<p>无</p>"}
+    <h3>检索结果</h3>
+    ${r.retrieval.map((v) => `<p>${esc(v.name)} · 融合分 ${v.score}<small>BM25 ${v.bm25}　余弦 ${v.cosine}　${esc(v.hits.join("、"))}</small></p>`).join("")}
+  </details>`);
 }
 function record() {
   const draft = drafts.get(sub) || {};
   $("#body").innerHTML =
-    `<div class="panel narrow"><div class="between"><h2>录入到${esc(sub)}</h2></div>
-  ${report.nodes.length ? "" : '<p class="notice">新科目需要先建立自己的知识点。 <button class="link" onclick="go(3)">建立知识点 →</button></p>'}
+    `<div class="panel narrow">
+  ${report.nodes.length ? "" : '<p class="notice"><button class="link" onclick="go(3)">建立知识点 →</button></p>'}
   <label>题目类型<select id="kind">${["错题", "例题"].map((v) => opt(v, draft.kind)).join("")}</select></label>
-  <small>录入例题不影响掌握度。</small>
+
   <label>导入图片或文件</label><div class="file"><input id="file" type="file" accept=".jpg,.jpeg,.png,.webp,.bmp,.md,.txt,.docx,.pdf"><button onclick="lock(readFile)">读取文件</button></div>
   <small id="mode">图片、TXT、MD、DOCX、PDF · 最大 12 MB</small>
-  <label>题干与答案<textarea id="raw" rows="7" placeholder="每题另起一行，用 1.、2. 编号。小问保留 (1)(2)。题后可写“答案：…”">${esc(draft.text)}</textarea></label>
+  <label>题干与答案<textarea id="raw" rows="7" placeholder="粘贴题干，多题用 1.  2. 分行编号">${esc(draft.text)}</textarea></label>
   <div class="between"><span></span><button class="primary" onclick="lock(preview)">拆题并核对</button></div></div>
   <div id="preview" class="narrow spaced"></div>`;
   $("#raw").oninput = $("#kind").onchange = () => {
@@ -258,13 +265,13 @@ async function readFile() {
   data.append("file", file);
   const area = $("#raw"),
     status = $("#mode");
-  status.textContent = "正在读取，请稍候…";
+  status.textContent = "读取中…";
   try {
     const r = await api("import", data);
     if (area !== $("#raw")) return;
     area.value = (area.value.trim() + "\n" + r.text).trim();
     area.oninput();
-    status.textContent = r.mode + " · 已追加到编辑区";
+    status.textContent = "已读取 " + file.name;
   } catch (e) {
     status.textContent = "请重新选择文件或手动粘贴";
     throw e;
@@ -281,8 +288,8 @@ async function preview() {
         const top = v.candidates[0];
         return `<div class="panel spaced edit"><h3>第 ${i + 1} 题</h3>
     <label>题干<textarea rows="3">${esc(v.text)}</textarea></label>
-    <label>主知识点<select><option value="">${top ? "推荐 · " + esc(top.name) + " " + pct(top.confidence) : "请选择"}</option>${report.nodes.map((g) => opt(g.name)).join("")}</select></label>
-    <label>参考答案<textarea rows="2" placeholder="补全答案后可加入复习。">${esc(v.answer)}</textarea></label></div>`;
+    <label>主知识点<select><option value="">${top ? esc(top.name) + " " + pct(top.confidence) : "请选择"}</option>${report.nodes.map((g) => opt(g.name)).join("")}</select></label>
+    <label>参考答案<textarea rows="2" placeholder="待补充">${esc(v.answer)}</textarea></label></div>`;
       })
       .join("") +
     '<button class="primary full spaced" onclick="lock(saveRows)">保存并查看溯源</button>';
@@ -327,7 +334,7 @@ function filterItems() {
         (
           q,
         ) => `<div class="entry"><div class="between"><div class="row">${chip(q.kind, q.kind === "错题" ? "warn" : "")}<strong>${esc(q.topic)}</strong>${q.answer ? "" : chip("待补答案", "warn")}</div><small>到期 ${q.due}</small></div><p>${esc(q.text)}</p>
-  <div class="between"><small>${esc(q.source)} · ${q.mode} · ${q.level}</small><div class="row"><button onclick="editAnswer(${q.id})">${q.answer ? "核对" : "补充"}答案</button><button class="link" onclick="trace(${q.id})">查看溯源 ↗</button></div></div></div>`,
+  <div class="between"><small>${esc(q.source)}</small><div class="row"><button onclick="editAnswer(${q.id})">${q.answer ? "核对" : "补充"}答案</button><button class="link" onclick="trace(${q.id})">查看溯源 ↗</button></div></div></div>`,
       )
       .join("");
 }
@@ -349,7 +356,7 @@ async function fix(id) {
 }
 function newSubject() {
   modal(
-    '<h2>新建科目</h2><label>科目名称<input id="newsub" maxlength="50" placeholder="输入新科目"></label><button class="primary spaced" onclick="lock(createSubject)">创建并建立知识点</button>',
+    '<h2>新建科目</h2><label>科目名称<input id="newsub" maxlength="50" placeholder="输入新科目"></label><button class="primary spaced" onclick="lock(createSubject)">创建</button>',
   );
 }
 async function createSubject() {
@@ -365,7 +372,7 @@ function knowledge() {
   $("#body").innerHTML =
     `<div class="panel"><div class="between"><h2>先修关系</h2><small>${gs.length} 个知识点 · ${gs.reduce((s, g) => s + Object.keys(g.parents).length, 0)} 条边</small></div>
 
-  ${!gs.length ? "<p>添加路径时可输入单个知识点，也可按学习顺序输入多级先修关系。</p>" : ""}
+  ${!gs.length ? "<p>暂无知识点</p>" : ""}
   ${gs.map((g, i) => `<div class="entry between"><div class="row">${chip(g.stage)}${Object.keys(g.parents).length ? '<span class="muted">' + esc(Object.keys(g.parents).join("、")) + " → </span>" : ""}<button class="link" onclick="seeTopic(${i})">${esc(g.name)}</button></div><small>掌握 ${pct(g.p)}</small></div>`).join("")}</div>`;
 }
 async function seeTopic(i) {
@@ -376,8 +383,8 @@ async function seeTopic(i) {
 }
 async function addChain() {
   const r = await api(query("suggest"));
-  modal(`<h2>添加知识点或路径</h2><label>从基础到目标，用 → 或 &gt; 分隔<input id="path" placeholder="先修知识点 > 新知识点"></label><label>末端知识点的检索关键词<input id="keys" placeholder="用空格分隔"></label><small>仅保存到${esc(sub)}。已存在的节点可作为起点。</small>
-  ${r.length ? "<p>从已录题干归纳的候选，确认先修方向后再保存。</p>" + r.map((v, i) => `<button class="suggest">${esc(v.path)} · ${v.count} 次</button>`).join("") : ""}
+  modal(`<h2>添加知识点或路径</h2><label>先修路径<input id="path" placeholder="先修知识点 > 新知识点"></label><label>末项关键词<input id="keys" placeholder="用空格分隔"></label>
+  ${r.length ? "<p>候选路径</p>" + r.map((v, i) => `<button class="suggest">${esc(v.path)} · ${v.count} 次</button>`).join("") : ""}
   <button class="primary spaced" onclick="lock(saveChain)">保存路径</button>`);
   document
     .querySelectorAll(".suggest")
@@ -399,12 +406,12 @@ function stats() {
     history = report.history;
   $("#body").innerHTML = `<div class="kpis">${[
     ["知识点", gs.length],
-    ["近 7 天错误记录", gs.reduce((s, g) => s + g.errors, 0)],
+    ["近 7 天错题次数", gs.reduce((s, g) => s + g.errors, 0)],
     ["今日已评", planCount()],
   ]
     .map(([l, v]) => `<div class="panel"><small>${l}</small><b>${v}</b></div>`)
     .join("")}</div>
-  <div class="grid two"><div class="panel"><h2>知识掌握估计</h2><small>含初始样题记录</small>${[
+  <div class="grid two"><div class="panel"><h2>知识点掌握度</h2><small>含样题</small>${[
     ...gs,
   ]
     .sort((a, b) => a.p - b.p)
@@ -421,17 +428,17 @@ function planCount() {
 function settings() {
   const cfg = report.config;
   $("#body").innerHTML =
-    `<div class="panel narrow"><h2>${esc(sub)} · 计划偏好</h2>
-    <label>每日任务数（含当天已评）<input id="quota" type="number" min="1" max="12" value="${cfg.quota}"></label>
+    `<div class="panel narrow"><h2>${esc(sub)}</h2>
+    <label>每日题量<input id="quota" type="number" min="1" max="12" value="${cfg.quota}"></label>
     <label>复习重点<select id="focus">${["先修补漏", "临期巩固"].map((v) => opt(v, cfg.focus)).join("")}</select></label>
 
     <div class="sep"></div>
-    <div class="between"><h3>联网补全</h3>${chip(report.model ? "已配置模型接口" : "规则引擎")}</div>
-    <label><input type="checkbox" id="online" ${cfg.online ? "checked" : ""}> 检索例题并调用已配置的模型</label>
-    <small>Stack Exchange 接收主题词。模型服务接收题干、候选知识点和偏好。请勿输入个人信息。</small>
+    <div class="between"><h3>联网补全</h3>${chip(report.model ? "模型已配置" : "未配置模型")}</div>
+    <label><input type="checkbox" id="online" ${cfg.online ? "checked" : ""}> 允许检索例题和调用模型</label>
+    <small>检索仅发送主题词。模型会收到题干、知识点及偏好，请勿填写个人信息。</small>
     <label>模型提示词<textarea id="prompt" rows="4" maxlength="400" placeholder="以计算题为主，写出关键步骤。">${esc(cfg.prompt)}</textarea></label>
 
-    <button class="primary spaced" onclick="lock(saveConfig)">保存并重新安排</button></div>`;
+    <button class="primary spaced" onclick="lock(saveConfig)">保存设置</button></div>`;
 }
 async function saveConfig() {
   await api("config", {
@@ -443,6 +450,6 @@ async function saveConfig() {
   });
   offset = 0;
   await go(0);
-  toast("已按新设置安排");
+  toast("设置已保存");
 }
 boot();

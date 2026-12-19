@@ -45,6 +45,9 @@ with sync_playwright() as pw:
     p.wait_for_selector("dialog[open]")
     assert "幂函数求导" in p.locator("dialog .chain").inner_text()
     snap("trace")
+    p.locator("dialog summary").click()
+    assert "BM25" in p.locator("dialog details").inner_text()
+    p.locator("dialog summary").click()
     click("关闭")
     click("今日复习")
     click("查看参考答案")
@@ -53,7 +56,7 @@ with sync_playwright() as pw:
     click("记得")
     p.wait_for_selector(".num.ok")
     click("明天")
-    p.get_by_text("随今日评分更新").wait_for()
+    p.locator(".banner").filter(has_text="明天").wait_for()
     matches = p.locator("button.task").filter(has_text="复合函数求导")
     for i in range(matches.count()):
         matches.nth(i).click()
@@ -67,7 +70,7 @@ with sync_playwright() as pw:
     snap("report")
     click("复习设置")
     p.fill("#quota", "3")
-    click("保存并重新安排")
+    click("保存设置")
     p.wait_for_selector(".question")
     assert p.locator("button.task").count() == 2
     p.select_option("#sub", "物理")
