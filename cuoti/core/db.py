@@ -136,6 +136,7 @@ def init_db(db_path: Path | str | None = None, reset: bool = False) -> None:
         conn.execute("ALTER TABLE questions ADD COLUMN question_type TEXT DEFAULT '错题'")
     conn.commit()
     _seed(conn)
+    _split_408_courses(conn)
     from .quality import index_question
 
     if not conn.execute("SELECT 1 FROM settings WHERE k='index_v2'").fetchone():
@@ -145,6 +146,50 @@ def init_db(db_path: Path | str | None = None, reset: bool = False) -> None:
         conn.execute("DELETE FROM plans")
         conn.commit()
     conn.close()
+
+
+def _split_408_courses(conn: sqlite3.Connection) -> None:
+    """把旧库单科「计算机408」迁成四门独立学科（幂等）。
+
+    先修边 ID 不变；KnowledgeGraph 会自动忽略跨学科边，因此原有
+    3 条组织原理→操作系统的跨科边不再进入某门课的先修图。
+    """
+    mapping = (
+        ("cs_ds_", "数据结构"),
+        ("cs_co_", "计算机组成原理"),
+        ("cs_os_", "操作系统"),
+        ("cs_cn_", "计算机网络"),
+    )
+    changed = False
+    for prefix, subject in mapping:
+        cur = conn.execute(
+            "UPDATE knowledge_points SET subject=? WHERE subject='计算机408' AND id LIKE ?",
+            (subject, prefix + "%"),
+        )
+        changed = changed or cur.rowcount > 0
+        cur = conn.execute(
+            "UPDATE questions SET subject=? WHERE subject='计算机408' AND kp_primary LIKE ?",
+            (subject, prefix + "%"),
+        )
+        changed = changed or cur.rowcount > 0
+    if changed:
+        # 索引表按科目存键，随主数据一起迁移；无法映射的旧缓存直接丢弃。
+        conn.execute(
+            "UPDATE qterms SET subject=(SELECT subject FROM questions q WHERE q.id=qterms.qid) "
+            "WHERE subject='计算机408' AND EXISTS(SELECT 1 FROM questions q WHERE q.id=qterms.qid)"
+        )
+        conn.execute(
+            "UPDATE seen SET subject=(SELECT subject FROM questions q WHERE q.id=seen.qid) "
+            "WHERE subject='计算机408' AND EXISTS(SELECT 1 FROM questions q WHERE q.id=seen.qid)"
+        )
+        conn.execute(
+            "UPDATE finished SET subject=(SELECT subject FROM questions q WHERE q.id=finished.qid) "
+            "WHERE subject='计算机408' AND EXISTS(SELECT 1 FROM questions q WHERE q.id=finished.qid)"
+        )
+        conn.execute("DELETE FROM generated WHERE subject='计算机408'")
+        conn.execute("DELETE FROM proposals WHERE subject='计算机408'")
+        conn.execute("DELETE FROM plans")
+        conn.commit()
 
 
 def _seed(conn: sqlite3.Connection) -> None:

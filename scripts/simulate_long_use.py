@@ -37,12 +37,13 @@ init_db(reset=True)
 conn = get_conn()
 kg = KnowledgeGraph.load(conn)
 
-# 选取已经有题目的知识点，优先覆盖计算机408，同时保留数学/物理
+# 选取已经有题目的知识点，优先覆盖计算机四门课程，同时保留数学/物理
+CS_SUBJECTS = {"数据结构", "计算机组成原理", "操作系统", "计算机网络"}
 rows = conn.execute(
     "SELECT kp_primary, subject, COUNT(*) AS n FROM questions "
     "GROUP BY kp_primary, subject ORDER BY subject, kp_primary"
 ).fetchall()
-cs = [r["kp_primary"] for r in rows if r["subject"] == "计算机408"]
+cs = [r["kp_primary"] for r in rows if r["subject"] in CS_SUBJECTS]
 math = [r["kp_primary"] for r in rows if r["subject"] == "数学"]
 phys = [r["kp_primary"] for r in rows if r["subject"] == "物理"]
 active = list(dict.fromkeys(cs[:40] + math[:12] + phys[:8]))
@@ -139,8 +140,8 @@ for offset in range(1 - DAYS, 1):
 
 conn.commit()
 
-# 今天先完成计算机408 的前 2 道题，让首页/计划呈现“正在进行”的状态
-plan = get_plan(conn, kg, subject="计算机408", max_questions=4)
+# 今天先完成数据结构的前 2 道题，让首页/计划呈现“正在进行”的状态
+plan = get_plan(conn, kg, subject="数据结构", max_questions=4)
 for task in plan.get("tasks", [])[:2]:
     grade_review(conn, kg, task["kp_id"], 3, question_id=task.get("question_id"))
 
@@ -162,4 +163,4 @@ print("simulation done")
 print("total reviews", conn.execute("SELECT COUNT(*) FROM reviews").fetchone()[0])
 print("week reviews", week["n"], "accuracy", round(float(week["acc"] or 0), 3))
 print("streak", streak, "avg mastery", round(float(m["p"] or 0), 3), "weak", int(m["weak"] or 0))
-print("plan", get_plan(conn, kg, subject="计算机408", max_questions=4).get("total"))
+print("plan", get_plan(conn, kg, subject="数据结构", max_questions=4).get("total"))

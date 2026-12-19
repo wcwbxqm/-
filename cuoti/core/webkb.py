@@ -52,7 +52,11 @@ def exercise_links(subject, name):
         return []
     from .static_vectors import aliases
 
-    site = {"数学": "math", "物理": "physics", "计算机408": "cs"}.get(subject)
+    site = {
+        "数学": "math", "物理": "physics", "计算机408": "cs",
+        "数据结构": "cs", "计算机组成原理": "cs",
+        "操作系统": "cs", "计算机网络": "cs",
+    }.get(subject)
     term = max(
         (key for key, value in aliases.items() if key.isascii() and key[0].isalpha() and value in name),
         key=len,

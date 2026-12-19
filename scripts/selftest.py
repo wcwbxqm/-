@@ -112,7 +112,7 @@ def main():
     code, kg = get_json("/api/kg")
     check(
         "GET /api/kg",
-        code == 200 and len(kg["nodes"]) == 119 and len(kg["edges"]) == 155,
+        code == 200 and len(kg["nodes"]) == 119 and len(kg["edges"]) == 152,
         f"nodes={len(kg['nodes'])}, edges={len(kg['edges'])}",
     )
 

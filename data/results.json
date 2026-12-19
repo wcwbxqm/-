@@ -1,31 +1,34 @@
 {
-  "generated_at": "2026-12-19 23:46:49",
+  "generated_at": "2026-12-20 00:05:22",
   "bench_version": 2,
   "graph": {
     "nodes": 119,
-    "edges": 155,
+    "edges": 152,
     "subjects": [
+      "操作系统",
       "数学",
+      "数据结构",
       "物理",
-      "计算机408"
+      "计算机组成原理",
+      "计算机网络"
     ],
     "max_depth": 10
   },
   "embedding_backend": "bge-small-zh-v1.5",
   "trace": {
     "samples": 5000,
-    "top1": 0.6308,
-    "top3": 0.9534,
-    "mrr": 0.7881,
-    "baseline_direct_top1": 0.2504,
-    "baseline_min_mastery_top1": 0.531,
-    "mean_confidence_hit": 0.6588,
-    "mean_confidence_miss": 0.5686,
-    "overconfident_wrong_rate": 0.1104,
-    "upstream_cases": 3748,
-    "upstream_top1": 0.6539,
-    "direct_cases": 1252,
-    "direct_top1": 0.5615,
+    "top1": 0.6314,
+    "top3": 0.9524,
+    "mrr": 0.7882,
+    "baseline_direct_top1": 0.2484,
+    "baseline_min_mastery_top1": 0.5358,
+    "mean_confidence_hit": 0.6633,
+    "mean_confidence_miss": 0.574,
+    "overconfident_wrong_rate": 0.116,
+    "upstream_cases": 3758,
+    "upstream_top1": 0.6559,
+    "direct_cases": 1242,
+    "direct_top1": 0.5572,
     "examples": [
       {
         "target": "相似三角形",
@@ -43,30 +46,30 @@
       },
       {
         "target": "I/O与设备管理",
-        "true_root": "操作系统概述与系统调用",
-        "predicted": "操作系统概述与系统调用",
-        "confidence": 0.3498,
+        "true_root": "文件系统",
+        "predicted": "文件系统",
+        "confidence": 0.5295,
         "hit": true
       },
       {
-        "target": "死锁",
-        "true_root": "进程与线程",
-        "predicted": "进程与线程",
-        "confidence": 0.8996,
+        "target": "数据链路层",
+        "true_root": "网络体系结构",
+        "predicted": "网络体系结构",
+        "confidence": 0.5012,
         "hit": true
       },
       {
-        "target": "对数函数",
-        "true_root": "函数概念与性质",
-        "predicted": "函数概念与性质",
-        "confidence": 0.5962,
+        "target": "热学",
+        "true_root": "热学",
+        "predicted": "热学",
+        "confidence": 0.9171,
         "hit": true
       },
       {
-        "target": "概率",
-        "true_root": "排列组合与二项式定理",
-        "predicted": "排列组合与二项式定理",
-        "confidence": 0.6006,
+        "target": "勾股定理",
+        "true_root": "勾股定理",
+        "predicted": "勾股定理",
+        "confidence": 0.5612,
         "hit": true
       }
     ],
@@ -78,10 +81,10 @@
   },
   "retrieval": {
     "queries": 170,
-    "recall_at_1": 0.7412,
-    "recall_at_3": 0.9412,
-    "recall_at_5": 0.9765,
-    "mrr": 0.8423,
+    "recall_at_1": 0.7765,
+    "recall_at_3": 0.9647,
+    "recall_at_5": 0.9824,
+    "mrr": 0.8688,
     "misses": [
       {
         "question": "已知二次函数 $y=x^{2}-4x+3$，求它的顶点坐标及最小值。",
@@ -259,7 +262,7 @@
         "final_retention": 0.9621,
         "final_mastery": 0.9702,
         "efficiency": 0.139,
-        "gate_violation_rate": 0.0135,
+        "gate_violation_rate": 0.0132,
         "label": "固定间隔 1/2/4/7/15/30"
       },
       "fsrs": {
@@ -269,31 +272,31 @@
         "final_retention": 0.9747,
         "final_mastery": 0.9829,
         "efficiency": 0.2736,
-        "gate_violation_rate": 0.0212,
+        "gate_violation_rate": 0.0207,
         "label": "纯 FSRS-4.5"
       },
       "gated": {
         "avg_retention_at_review": 0.9324,
-        "reviews": 82.82,
-        "reviews_per_kp": 3.4507,
+        "reviews": 82.81,
+        "reviews_per_kp": 3.4503,
         "final_retention": 0.9747,
-        "final_mastery": 0.9845,
+        "final_mastery": 0.9846,
         "efficiency": 0.2711,
-        "gate_violation_rate": 0.0199,
+        "gate_violation_rate": 0.0194,
         "label": "FSRS + 掌握度调制"
       },
       "dual": {
         "avg_retention_at_review": 0.9318,
-        "reviews": 83.52,
-        "reviews_per_kp": 3.4802,
+        "reviews": 83.42,
+        "reviews_per_kp": 3.4761,
         "final_retention": 0.973,
-        "final_mastery": 0.9853,
-        "efficiency": 0.2687,
-        "gate_violation_rate": 0.0187,
+        "final_mastery": 0.9852,
+        "efficiency": 0.269,
+        "gate_violation_rate": 0.0181,
         "label": "双通道 + 前置门控（本系统）"
       }
     },
     "note": "avg_retention_at_review 为复习时点的记忆保留率；efficiency = 平均保留率 / 每知识点复习次数。"
   },
-  "runtime_sec": 9.204
+  "runtime_sec": 6.593
 }

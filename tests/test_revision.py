@@ -79,10 +79,10 @@ class DataTest(unittest.TestCase):
             ("后进来的先出去", "cs_ds_stack"),
             ("time complexity", "cs_ds_complexity"),
         ]:
-            hits = self.idx.search_kps(term, subject="计算机408")
+            hits = self.idx.search_kps(term, subject="数据结构")
             self.assertEqual(hits[0]["id"], kp)
             self.assertGreater(hits[0]["parts"]["semantic"], 0)
-            self.assertTrue(all(h["subject"] == "计算机408" for h in hits))
+            self.assertTrue(all(h["subject"] == "数据结构" for h in hits))
 
     def test_large_group(self):
         import numpy as np
@@ -245,7 +245,7 @@ class DataTest(unittest.TestCase):
     def test_eval_contract(self):
         sample = dict(
             text="后进来的先出去",
-            subject="计算机408",
+            subject="数据结构",
             kp="cs_ds_stack",
             root="cs_ds_stack",
             mastery={"cs_ds_stack": 0.15},
@@ -310,15 +310,15 @@ class DataTest(unittest.TestCase):
         with patch("cuoti.core.retrieve.encoder", return_value=Adapter()):
             index = HybridIndex(self.conn, self.kg)
             self.assertEqual(index.vector_backend, "test-encoder")
-            self.assertTrue(index.search_questions(self.conn, "二叉树", subject="计算机408"))
-            hit = index.search_kps("二叉树遍历", subject="计算机408")[0]
+            self.assertTrue(index.search_questions(self.conn, "二叉树", subject="数据结构"))
+            hit = index.search_kps("二叉树遍历", subject="数据结构")[0]
             self.assertEqual(hit["parts"]["semantic"], 1)
             with patch.object(Adapter, "encode", side_effect=RuntimeError):
-                self.assertTrue(index.search_kps("二叉树遍历", subject="计算机408"))
+                self.assertTrue(index.search_kps("二叉树遍历", subject="数据结构"))
 
     def test_valid_model(self):
         data = dict(
-            subject="计算机408",
+            subject="数据结构",
             stem="不可覆盖",
             answer="后进先出",
             error_type="概念性错误",
@@ -331,7 +331,7 @@ class DataTest(unittest.TestCase):
             patch.object(llm, "chat_json", side_effect=[data, dict(answer="后进先出")]),
         ):
             result = understand.understand(
-                self.conn, self.kg, self.idx, "说明栈的特点", subject_hint="计算机408"
+                self.conn, self.kg, self.idx, "说明栈的特点", subject_hint="数据结构"
             )
             self.assertEqual(result["engine"], "llm")
             self.assertEqual(result["stem"], "说明栈的特点")
@@ -346,9 +346,9 @@ class DataTest(unittest.TestCase):
         }
         with patch.dict(os.environ, CUOTI_WEB_SEARCH="1"), patch.object(webkb, "_fetch", return_value=page):
             self.assertEqual(
-                webkb.exercise_links("计算机408", "栈")[0]["url"], "https://cs.stackexchange.com/questions/7"
+                webkb.exercise_links("数据结构", "栈")[0]["url"], "https://cs.stackexchange.com/questions/7"
             )
-        self.assertEqual(webkb.exercise_links("计算机408", "栈"), [])
+        self.assertEqual(webkb.exercise_links("数据结构", "栈"), [])
 
     def test_preferences_do_not_change_interval_by_mistake(self):
         c = self.conn

@@ -55,7 +55,10 @@ def invalidate():
 
 
 def _subject_names(kg: KnowledgeGraph) -> list[str]:
-    return sorted({n.get("subject") for n in kg.nodes.values() if n.get("subject")})
+    subjects = {n.get("subject") for n in kg.nodes.values() if n.get("subject")}
+    preferred = ["数学", "物理", "数据结构", "计算机组成原理", "操作系统", "计算机网络"]
+    order = {name: i for i, name in enumerate(preferred)}
+    return sorted(subjects, key=lambda name: (order.get(name, len(preferred)), name))
 
 
 def _plans_by_subject(conn, kg: KnowledgeGraph, refresh: bool = False) -> dict:

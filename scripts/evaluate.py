@@ -18,8 +18,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 REV = "d6e7b716d8ac694f38969a6c0407437d1fded799"
+CS_SUBJECTS = {"数据结构", "计算机组成原理", "操作系统", "计算机网络"}
 COURSES = {
-    "computer_science": ("计算机408", "5a0ba2cf68147a330ac37a34cf4c68bd4590d9f5dd7e5ea5eee7b49fbe9ded6b"),
+    "computer_science": ("计算机408（四门）", "5a0ba2cf68147a330ac37a34cf4c68bd4590d9f5dd7e5ea5eee7b49fbe9ded6b"),
     "college_mathematics": ("数学", "480e71728c8d5e70cecfab238ae1e5c31e425d0d9d109ee6822ea6c563d3ddea"),
     "high_school_mathematics": ("数学", "8fa2fd48768defe7473e1b13f3d3864f792ae99a153f1eb6fea8b4d2842f021d"),
     "high_school_physics": ("物理", "c21a1c6725d2933f0ebd52e1b300a9bb7d49e37097fbe58ad8c256da82bf5b91"),
@@ -48,7 +49,7 @@ def external(conn, idx, folder):
                 skip += 1
                 continue
             known.add(canonical(query))
-            # 特意隐藏学科，比较三个学科首条命中的排序分。应用实际输入要求选科。
+            # 特意隐藏学科，比较四门计算机课程与数学/物理首条命中的排序分。应用实际输入要求选科。
             hits = idx.search_kps(query, 5)
             if not hits:
                 pred = "无匹配"
@@ -61,11 +62,16 @@ def external(conn, idx, folder):
             else:
                 pred = hits[0]["subject"]
             out[pred] += 1
+        correct = (
+            sum(out[s] for s in CS_SUBJECTS)
+            if course == "computer_science"
+            else out[gold]
+        )
         counts[course] = {
             "label": gold,
             "skipped": skip,
             "n": sum(out.values()),
-            "correct": out[gold],
+            "correct": correct,
             "predictions": dict(out),
         }
     return {

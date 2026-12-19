@@ -1,13 +1,27 @@
-﻿# -*- coding: utf-8 -*-
-"""大学计算机 408 方向：知识图谱节点、先修边与题目种子数据。
+# -*- coding: utf-8 -*-
+"""大学计算机 408 方向：四门独立学科的知识图谱节点、先修边与题目种子数据。
 
-学科名统一为「计算机408」，章节区分四门课程：
-数据结构、计算机组成原理、操作系统、计算机网络。
+四门学科：数据结构、计算机组成原理、操作系统、计算机网络。原「计算机408」
+仅作为历史兼容名保留；旧数据库会由 db.py 的迁移函数拆成四门。
 题目为教学演示用的概念题和基础计算题，不追求覆盖 408 全部考纲。
 """
 from __future__ import annotations
 
 SUBJECT = "计算机408"
+COURSE_SUBJECTS = {
+    "cs_ds_": "数据结构",
+    "cs_co_": "计算机组成原理",
+    "cs_os_": "操作系统",
+    "cs_cn_": "计算机网络",
+}
+
+
+def subject_for(kp_id: str) -> str:
+    """408 内部 ID 到独立学科的映射。"""
+    for prefix, subject in COURSE_SUBJECTS.items():
+        if kp_id.startswith(prefix):
+            return subject
+    return SUBJECT
 
 # id, 名称, 学科, 学段, 章节, 别名, 简述
 NODES = [
@@ -170,6 +184,12 @@ NODES = [
      "对称/非对称加密、TLS 与 HTTPS"),
 ]
 
+# 节点中的学科名统一改由 ID 前缀决定，避免 50 行元组各自维护四门课名。
+NODES = [
+    (node[0], node[1], subject_for(node[0]), *node[3:])
+    for node in NODES
+]
+
 # 先修边：src -> dst
 EDGES = [
     # 数据结构
@@ -261,7 +281,7 @@ MASTERY_SEED = {
 
 def Q(qid: str, stem: str, answer: str, kp: str, cause: str,
       diff: float = 0.55, days: int = 10, etype: str = "概念性错误"):
-    return (qid, SUBJECT, stem, "", answer, kp, etype, cause, diff, days)
+    return (qid, subject_for(kp), stem, "", answer, kp, etype, cause, diff, days)
 
 
 QUESTIONS = [
