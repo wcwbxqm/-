@@ -155,12 +155,13 @@ def _seed(conn: sqlite3.Connection) -> None:
     for nid, *_rest in seed_kg.NODES:
         prior = seed_kg.MASTERY_SEED.get(nid)
         p0 = prior[0] if prior else (0.55 if nid in q_kp else 0.66)
-        # 未复习的知识点不假设已有 6 天记忆强度；用最小初始稳定性，避免首次
-        # “良好”评分后出现“记忆强度从 6 天降到 3.7 天”的反直觉结果。
+        # 初始难度取种子先验；稳定性不使用种子的历史值，避免把“未复习”
+        # 伪装成已经复习过（首次评分后也不会出现 6 天→3.7 天）。
+        d0 = prior[2] if prior and len(prior) > 2 else 4.8
         conn.execute(
             "INSERT OR REPLACE INTO mastery(user_id,kp_id,p_mastery,stability,difficulty,"
             "last_review,next_review,reps,lapses) VALUES(?,?,?,?,?,?,?,?,?)",
-            (USER_ID, nid, p0, 1.0, 4.8, None, None, 0, 0),
+            (USER_ID, nid, p0, 1.0, float(d0), None, None, 0, 0),
         )
 
     # 种子错题

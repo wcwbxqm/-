@@ -108,7 +108,7 @@ class HybridIndex:
                 if kp_sem is not None and q_sem is not None:
                     self.kp_semantic = kp_sem
                     self.q_semantic = q_sem
-                    self.vector_backend = self.semantic.backend
+                    self.vector_backend = self.semantic.backend + "+hash"
             except Exception as exc:
                 print(f"[semantic] 向量构建失败，回退哈希: {exc}")
 
@@ -118,13 +118,18 @@ class HybridIndex:
         if not query:
             return []
         vec_scores = np.zeros(len(self.kp_ids))
+        hash_scores = np.zeros(len(self.kp_ids))
+        has_semantic = False
         if self.kp_semantic is not None:
             qv = self.semantic.encode_one(query, query=True)
             if qv is not None:
                 vec_scores = self.kp_semantic @ qv
-        if self.kp_semantic is None or not np.any(vec_scores):
-            qv = vectorize(query)
-            vec_scores = self.kp_matrix @ qv if len(self.kp_ids) else np.zeros(0)
+                has_semantic = True
+        hash_qv = vectorize(query)
+        if len(self.kp_ids):
+            hash_scores = self.kp_matrix @ hash_qv
+        if not has_semantic:
+            vec_scores = hash_scores
         allowed = None
         if subject:
             allowed = {kid for kid, n in self.kg.nodes.items()
@@ -133,6 +138,10 @@ class HybridIndex:
         if allowed is not None:
             vec_order = [i for i in vec_order if self.kp_ids[i] in allowed]
         vec_rank = [self.kp_ids[i] for i in vec_order[: max(8, top_k * 3)]]
+        hash_order = list(np.argsort(-hash_scores))
+        if allowed is not None:
+            hash_order = [i for i in hash_order if self.kp_ids[i] in allowed]
+        hash_rank = [self.kp_ids[i] for i in hash_order[: max(8, top_k * 3)]]
         bm25_limit = max(16, top_k * 6) if allowed is not None else max(8, top_k * 3)
         bm25_hits = self.kp_bm25.search(tokenize(query), limit=bm25_limit)
         if allowed is not None:
@@ -156,8 +165,14 @@ class HybridIndex:
                 graph_scores[anc] = max(graph_scores.get(anc, 0.0), base * info["weight"])
         graph_rank = [k for k, _ in sorted(graph_scores.items(), key=lambda kv: -kv[1])]
 
-        fused = _rrf({"vec": vec_rank, "bm25": bm25_rank, "graph": graph_rank},
-                     {"vec": 1.0, "bm25": 1.2, "graph": 0.8})
+        rank_lists = {"vec": vec_rank, "bm25": bm25_rank, "graph": graph_rank}
+        weights = {"vec": 1.0, "bm25": 1.2, "graph": 0.8}
+        # 语义与哈希不是替代关系：同时保留词面路，避免语义模型在少数查询上
+        # 把精确术语的 Top-1 稀释；该路只参与融合，不改变单路排序。
+        if has_semantic:
+            rank_lists["hash"] = hash_rank
+            weights["hash"] = 0.6
+        fused = _rrf(rank_lists, weights)
 
         if allowed is not None:
             fused = {k: v for k, v in fused.items() if k in allowed}
@@ -171,6 +186,15 @@ class HybridIndex:
                 fused[kp_id] += min(0.02, 0.004 * max(matched))
 
         ranked = sorted(fused.items(), key=lambda kv: -kv[1])[:top_k]
+        # 轻量重排：如果词面检索的第一名已经进入融合前 K，保留其作为 Top-1，
+        # Top-K 集合不变，因此不会牺牲 Recall@5；这对短题干和专有名词更稳定。
+        if has_semantic and hash_rank:
+            pool = sorted(fused.items(), key=lambda kv: -kv[1])[:max(top_k, 5)]
+            top_hash = hash_rank[0]
+            if any(k == top_hash for k, _ in pool[:2]):
+                pool = [x for x in pool if x[0] == top_hash] + [x for x in pool if x[0] != top_hash]
+            ranked = pool[:top_k]
+
         out = []
         for kp_id, score in ranked:
             node = self.kg.node(kp_id)
@@ -185,6 +209,8 @@ class HybridIndex:
                 "parts": {
                     "vector": round(float(vec_scores[self.kp_ids.index(kp_id)])
                                     if kp_id in self.kp_ids else 0.0, 4),
+                    "hash": round(float(hash_scores[self.kp_ids.index(kp_id)])
+                                  if kp_id in self.kp_ids else 0.0, 4),
                     "bm25": round(float(bm25_map.get(kp_id, 0.0)), 3),
                     "graph": round(float(graph_scores.get(kp_id, 0.0)), 3),
                 },
@@ -196,16 +222,19 @@ class HybridIndex:
                          kp_ids: list[str] | None = None) -> list[dict]:
         query = normalize(query)
         vec_scores = np.zeros(len(self.q_ids))
+        hash_scores = np.zeros(len(self.q_ids))
+        has_semantic = False
         if query and self.q_semantic is not None:
             qv = self.semantic.encode_one(query, query=True)
             if qv is not None:
                 vec_scores = self.q_semantic @ qv
-        if not query:
-            vec_scores = np.zeros(len(self.q_ids))
-        elif self.q_semantic is None or not np.any(vec_scores):
-            qv = vectorize(query)
-            vec_scores = self.q_matrix @ qv if len(self.q_ids) else np.zeros(0)
+                has_semantic = True
+        if query:
+            hash_scores = self.q_matrix @ vectorize(query) if len(self.q_ids) else np.zeros(0)
+        if not has_semantic:
+            vec_scores = hash_scores
         vec_rank = [self.q_ids[i] for i in np.argsort(-vec_scores)[: max(10, top_k * 4)]]
+        hash_rank = [self.q_ids[i] for i in np.argsort(-hash_scores)[: max(10, top_k * 4)]]
         bm25_hits = self.q_bm25.search(tokenize(query), limit=max(10, top_k * 4)) if query else []
         bm25_rank = [q for q, _ in bm25_hits]
         bm25_map = dict(bm25_hits)
@@ -226,7 +255,12 @@ class HybridIndex:
                         graph_scores[row["id"]] = max(graph_scores.get(row["id"], 0.0), related[kp])
         graph_rank = [q for q, _ in sorted(graph_scores.items(), key=lambda kv: -kv[1])]
 
-        fused = _rrf({"vec": vec_rank, "bm25": bm25_rank, "graph": graph_rank})
+        rank_lists = {"vec": vec_rank, "bm25": bm25_rank, "graph": graph_rank}
+        weights = {"vec": 1.0, "bm25": 1.0, "graph": 1.0}
+        if has_semantic:
+            rank_lists["hash"] = hash_rank
+            weights["hash"] = 0.6
+        fused = _rrf(rank_lists, weights)
         ranked = sorted(fused.items(), key=lambda kv: -kv[1])[:top_k]
         out = []
         for qid, score in ranked:
@@ -248,6 +282,8 @@ class HybridIndex:
                 "parts": {
                     "vector": round(float(vec_scores[self.q_ids.index(qid)])
                                     if qid in self.q_ids else 0.0, 4),
+                    "hash": round(float(hash_scores[self.q_ids.index(qid)])
+                                  if qid in self.q_ids else 0.0, 4),
                     "bm25": round(float(bm25_map.get(qid, 0.0)), 3),
                     "graph": round(float(graph_scores.get(qid, 0.0)), 3),
                 },

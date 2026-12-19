@@ -1,0 +1,26 @@
+{
+  "generated_at": "2026-12-19 22:53:58",
+  "runtime_sec": 48.94,
+  "note": "合成数据自洽评测；不是真实学生数据，不代表真实教学效果。",
+  "trace": {
+    "samples": 20000,
+    "top1": 0.6248,
+    "top3": 0.946,
+    "mrr": 0.7823,
+    "source": "data/synthetic/trace_cases.jsonl"
+  },
+  "retrieval": {
+    "queries": 1360,
+    "recall_at_1": 0.725,
+    "recall_at_3": 0.9382,
+    "recall_at_5": 0.9713,
+    "mrr": 0.8331,
+    "source": "data/synthetic/retrieval_queries.jsonl"
+  },
+  "review_events": {
+    "events": 112733,
+    "students": 1000,
+    "correct_rate": 0.8042,
+    "mean_r_before": 0.9189
+  }
+}

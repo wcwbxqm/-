@@ -8,6 +8,8 @@ data/uploads/
 data/chrome-profile/
 data/models/
 data/semantic_cache.npz
+data/synthetic/
+data/trace_calibration.json
 docs/page_*.png
 *.log
 dist/

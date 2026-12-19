@@ -25,7 +25,7 @@ def status() -> dict:
         "model": cfg["model"] if enabled else "offline-rule-engine",
         "base_url": cfg["base_url"],
         "mode": "llm" if enabled else "offline",
-        "hint": "" if enabled else "未配置 LLM_API_KEY，当前使用离线规则引擎；在 .env 填入 Key 后自动切换。",
+        "hint": "" if enabled else "未配置 LLM_API_KEY（环境变量或系统凭据库），当前使用离线规则引擎。",
     }
 
 

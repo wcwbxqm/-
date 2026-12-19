@@ -17,11 +17,11 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / "dist"
 EXCLUDE_DIRS = {
     ".git", "__pycache__", ".venv", "dist",
-    "data/models", "data/uploads", "data/chrome-profile",
+    "data/models", "data/uploads", "data/chrome-profile", "data/synthetic",
 }
 EXCLUDE_FILES = {
     ".env", "data/app.db", "data/app.db-wal", "data/app.db-shm",
-    "data/semantic_cache.npz",
+    "data/semantic_cache.npz", "data/synthetic_results.json",
 }
 EXCLUDE_SUFFIXES = (".pyc", ".pyo", ".log")
 
@@ -50,7 +50,8 @@ def main() -> None:
             zf.write(path, rel.as_posix())
             count += 1
     print(f"packaged {count} files -> {target}")
-    print("已排除 .env、数据库、上传文件、本地模型与缓存。")
+    print("已排除 .env、数据库、上传文件、本地模型/语义缓存与 data/synthetic。")
+    print("data/trace_calibration.json（若存在）会保留，以便发布包使用同一温度。")
 
 
 if __name__ == "__main__":

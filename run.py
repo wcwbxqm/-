@@ -1,8 +1,11 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """一键启动：python run.py"""
 import sys
 
-from cuoti.app import main
+from cuoti.core.config import load_env
+
+load_env()
+from cuoti.app import main  # noqa: E402
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")

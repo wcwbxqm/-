@@ -19,9 +19,12 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sqlite3
+from pathlib import Path
 
-from .config import (TRACE_DEPTH_DECAY, TRACE_DIRECT_DISCOUNT, TRACE_TOP_K)
+from .config import (DATA_DIR, TRACE_DEPTH_DECAY, TRACE_DIRECT_DISCOUNT,
+                     TRACE_TOP_K, TRACE_TEMPERATURE)
 from .db import USER_ID, mastery_map, now_str
 from .kg import KnowledgeGraph
 
@@ -35,6 +38,19 @@ TYPE_PRIOR = {
     "表达性错误": {"depth_lambda": 0.60, "self_discount": 1.05},
 }
 DEFAULT_PRIOR = {"depth_lambda": 0.85, "self_discount": 0.85}
+
+
+def _temperature() -> float:
+    """优先环境变量；否则读取合成数据上的温度校准结果；默认 0.12。"""
+    if os.environ.get("TRACE_TEMPERATURE"):
+        return TRACE_TEMPERATURE
+    try:
+        path = Path(DATA_DIR) / "trace_calibration.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        value = float(data.get("temperature", TRACE_TEMPERATURE))
+        return value if 0.01 <= value <= 2.0 else TRACE_TEMPERATURE
+    except Exception:
+        return TRACE_TEMPERATURE
 
 
 def _recent_error_count(conn: sqlite3.Connection, kp_id: str, days: int = 30,
@@ -100,7 +116,7 @@ def infer(conn: sqlite3.Connection, kg: KnowledgeGraph, kp_ids: list[str],
                        "recent_errors": errors, "depth_factor": round(depth_factor, 3)})
 
     scored.sort(key=lambda x: -x["score"])
-    probs = _softmax([s["score"] for s in scored])
+    probs = _softmax([s["score"] for s in scored], temperature=_temperature())
     for s, p in zip(scored, probs):
         s["confidence"] = round(p, 4)
 
@@ -171,7 +187,12 @@ def infer(conn: sqlite3.Connection, kg: KnowledgeGraph, kp_ids: list[str],
         "start_name": start_node["name"],
         "start_mastery": round(_m(path[0]), 3),
         "confidence": top["confidence"],
-        "confidence_note": "softmax 相对分，未经真实数据校准，不等同于概率",
+        "confidence_note": "softmax 相对分；温度参数在合成数据上校准，不等同于真实概率",
+        "candidate_scores": [
+            {"id": s["id"], "score": round(float(s["score"]), 4),
+             "confidence": s["confidence"]}
+            for s in scored
+        ],
         "score": round(top["score"], 4),
         "depth": top["depth"],
         "error_type": error_type,

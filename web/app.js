@@ -808,6 +808,7 @@ function kpName(id) {
    3. 错题库
    ========================================================= */
 async function renderQuestions(view) {
+  App.searchItems = null;
   if (!App.questions.length) {
     const data = await api('/api/questions?limit=200');
     App.questions = data.items || [];
@@ -820,18 +821,23 @@ async function renderQuestions(view) {
         ${['', ...qsubjects].map((s) => `<button data-v="${s}" class="${App.filters.subject === s ? 'on' : ''}">${s || '全部'}</button>`).join('')}
       </div>
       <span class="pill" id="qCount">${App.questions.length} 道</span>
+      <span class="pill" id="qBackend">检索：${esc(App.state?.stats?.embedding_backend || 'hash')}</span>
       <a class="btn ghost sm" href="#/capture">+ 录入错题</a>
     </div>
     <div class="q-list" id="qList"></div>`;
 
   const draw = () => {
     const kw = App.filters.q.trim().toLowerCase();
-    const list = App.questions.filter((q) => {
+    const source = kw && App.searchItems ? App.searchItems : App.questions;
+    const list = source.filter((q) => {
       if (App.filters.subject && q.subject !== App.filters.subject) return false;
       if (!kw) return true;
       return [q.stem, q.kp_name, q.error_type, q.error_cause].join(' ').toLowerCase().includes(kw);
     });
     $('#qCount').textContent = `${list.length} 道`;
+    const backend = (kw && App.searchItems && App.searchItems[0]?.vector_backend)
+      || App.state?.stats?.embedding_backend || 'hash';
+    $('#qBackend').textContent = `检索：${backend}`;
     $('#qList').innerHTML = list.length ? list.map((q) => `
       <article class="q-card" data-id="${esc(q.id)}">
         <div class="q-top">
@@ -851,7 +857,25 @@ async function renderQuestions(view) {
       </article>`).join('') : empty('没有匹配的题目');
     $$('#qList .q-card').forEach((el) => el.onclick = () => openQuestion(el.dataset.id));
   };
-  $('#qSearch').oninput = (e) => { App.filters.q = e.target.value; draw(); };
+  let searchTimer = null;
+  $('#qSearch').oninput = (e) => {
+    App.filters.q = e.target.value;
+    App.searchItems = null;
+    draw();
+    clearTimeout(searchTimer);
+    const kw = App.filters.q.trim();
+    if (!kw) return;
+    searchTimer = setTimeout(async () => {
+      try {
+        const data = await api('/api/questions?limit=50&q=' + encodeURIComponent(kw));
+        App.searchItems = data.items || [];
+        draw();
+      } catch (_) {
+        App.searchItems = null;
+        draw();
+      }
+    }, 260);
+  };
   $$('#subjSeg button').forEach((b) => b.onclick = () => {
     App.filters.subject = b.dataset.v;
     $$('#subjSeg button').forEach((x) => x.classList.toggle('on', x === b));
@@ -1545,7 +1569,7 @@ async function renderBench(view) {
     <div class="bench-hero">
       <div>
         <h3>可复现的技术评测</h3>
-        <p>在无 GPU、无外部模型的条件下，对「根因溯源 / 三路检索 / 复习排期」做可重复实验；数据、随机种子与参数全部固定，结果写入 data/results.json。</p>
+        <p>在本地对「根因溯源 / 混合检索 / 复习排期」做可重复实验；语义模型可用时显示 BGE 后端，否则回退字符 n-gram。结果写入 data/results.json，缓存会校验后端版本。</p>
       </div>
       <button class="btn primary" id="runBench">运行评测</button>
     </div>
@@ -1588,7 +1612,7 @@ async function renderBench(view) {
           </table>
         </div>
         <div class="card">
-          <h3>三路混合检索</h3>
+          <h3>混合检索</h3>
           <p class="sub">${esc(re.route || '')} · ${re.queries} 条查询</p>
           <table class="bench-table">
             <tr><th>指标</th><th>数值</th></tr>
@@ -1597,7 +1621,7 @@ async function renderBench(view) {
             <tr><td>Recall@5</td><td><b>${pct(re.recall_at_5, 1)}</b></td></tr>
             <tr><td>MRR</td><td><b>${re.mrr}</b></td></tr>
           </table>
-          <div class="bench-notes">知识图谱 ${r.graph ? r.graph.nodes : '—'} 个节点 / ${r.graph ? r.graph.edges : '—'} 条边；检索融合采用 RRF(k=60)，向量为离线字符 n-gram 哈希嵌入。</div>
+          <div class="bench-notes">知识图谱 ${r.graph ? r.graph.nodes : '—'} 个节点 / ${r.graph ? r.graph.edges : '—'} 条边；检索融合采用 RRF(k=60)；当前向量后端：<b>${esc(r.embedding_backend || 'hash')}</b>。</div>
         </div>
       </div>
 
@@ -1625,7 +1649,7 @@ async function renderBench(view) {
     try {
       let r;
       if (run) {
-        $('#benchBody').innerHTML = loading('正在运行 80 例溯源 + 38 条检索 + 4×90 天排期模拟…');
+        $('#benchBody').innerHTML = loading('正在运行溯源、混合检索与排期模拟…');
         r = await api('/api/bench', { method: 'POST' });
       } else {
         r = await api('/api/bench');

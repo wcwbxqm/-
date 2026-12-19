@@ -1,5 +1,6 @@
 {
-  "generated_at": "2026-12-19 22:39:22",
+  "generated_at": "2026-12-19 23:28:40",
+  "bench_version": 2,
   "graph": {
     "nodes": 119,
     "edges": 160,
@@ -10,77 +11,77 @@
     ],
     "max_depth": 16
   },
-  "embedding_backend": "bge-small-zh-v1.5",
+  "embedding_backend": "bge-small-zh-v1.5+hash",
   "trace": {
-    "samples": 80,
-    "top1": 0.6125,
-    "top3": 0.9625,
-    "mrr": 0.774,
-    "baseline_direct_top1": 0.325,
-    "baseline_min_mastery_top1": 0.4875,
-    "mean_confidence_hit": 0.6108,
-    "mean_confidence_miss": 0.5243,
-    "overconfident_wrong_rate": 0.1,
-    "upstream_cases": 54,
-    "upstream_top1": 0.6481,
-    "direct_cases": 26,
-    "direct_top1": 0.5385,
+    "samples": 5000,
+    "top1": 0.6268,
+    "top3": 0.9424,
+    "mrr": 0.7819,
+    "baseline_direct_top1": 0.316,
+    "baseline_min_mastery_top1": 0.4564,
+    "mean_confidence_hit": 0.715,
+    "mean_confidence_miss": 0.5963,
+    "overconfident_wrong_rate": 0.1336,
+    "upstream_cases": 3420,
+    "upstream_top1": 0.6573,
+    "direct_cases": 1580,
+    "direct_top1": 0.5608,
     "examples": [
       {
         "target": "应用层",
         "true_root": "IP层与子网",
         "predicted": "应用层",
-        "confidence": 0.5856,
+        "confidence": 0.7113,
         "hit": false
       },
       {
         "target": "反比例函数",
         "true_root": "反比例函数",
         "predicted": "反比例函数",
-        "confidence": 0.5669,
+        "confidence": 0.6734,
         "hit": true
       },
       {
         "target": "UDP",
         "true_root": "数据链路层",
         "predicted": "UDP",
-        "confidence": 0.5714,
+        "confidence": 0.6848,
         "hit": false
       },
       {
         "target": "概率",
         "true_root": "概率",
         "predicted": "集合与常用逻辑用语",
-        "confidence": 0.7325,
+        "confidence": 0.8267,
         "hit": false
       },
       {
         "target": "TCP",
         "true_root": "IP层与子网",
         "predicted": "IP层与子网",
-        "confidence": 0.4758,
+        "confidence": 0.5566,
         "hit": true
       },
       {
         "target": "锐角三角函数",
         "true_root": "锐角三角函数",
         "predicted": "锐角三角函数",
-        "confidence": 0.4966,
+        "confidence": 0.6509,
         "hit": true
       }
     ],
     "config": {
-      "samples": 80,
+      "samples": 5000,
       "seed": 42,
       "max_depth": 4
     }
   },
   "retrieval": {
     "queries": 170,
-    "recall_at_1": 0.7235,
+    "recall_at_1": 0.7471,
     "recall_at_3": 0.9353,
     "recall_at_5": 0.9706,
-    "mrr": 0.8327,
+    "mrr": 0.8416,
     "misses": [
       {
         "question": "已知二次函数 $y=x^{2}-4x+3$，求它的顶点坐标及最小值。",
@@ -88,7 +89,7 @@
         "predicted": [
           "shu_dingshi",
           "shu_erci",
-          "shu_yiyuanerci"
+          "shu_peifang"
         ],
         "rank": 5
       },
@@ -103,14 +104,24 @@
         "rank": 2
       },
       {
+        "question": "计算 $\\frac{x}{x-2}-\\frac{2}{x-2}$，并化简。",
+        "expected": "shu_fenshi",
+        "predicted": [
+          "shu_dingshi",
+          "shu_gen",
+          "shu_fenshi"
+        ],
+        "rank": 3
+      },
+      {
         "question": "在 $\\triangle ABC$ 中，$\\angle C=90^\\circ$，$AC=6$，$BC=8$，求 $AB$",
         "expected": "shu_gougu",
         "predicted": [
           "shu_youli",
-          "shu_gougu",
-          "gs_shulie"
+          "shu_dingshi",
+          "shu_pingxing"
         ],
-        "rank": 2
+        "rank": null
       },
       {
         "question": "如图，$AB \\parallel CD$，$\\angle 1=65^\\circ$，求 $\\angle 2$ 的度数。",
@@ -118,7 +129,7 @@
         "predicted": [
           "shu_dingshi",
           "shu_pingxing",
-          "shu_yicihanshu"
+          "shu_erci"
         ],
         "rank": 2
       },
@@ -131,71 +142,158 @@
           "shu_erci"
         ],
         "rank": null
-      },
-      {
-        "question": "解不等式 $\\frac{x-1}{x+2} \\le 0$。",
-        "expected": "gs_budeng",
-        "predicted": [
-          "shu_budeng",
-          "gs_budeng",
-          "shu_dingshi"
-        ],
-        "rank": 2
       }
     ],
-    "route": "vector + BM25 + graph expansion, RRF(k=60)"
+    "route": "semantic+hash vector + BM25 + graph expansion, RRF(k=60)"
   },
   "scheduling": {
     "days": 90,
     "kp_count": 24,
     "seeds": [
       7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
       21,
-      42
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61,
+      62,
+      63,
+      64,
+      65,
+      66,
+      67,
+      68,
+      69,
+      70,
+      71,
+      72,
+      73,
+      74,
+      75,
+      76,
+      77,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87,
+      88,
+      89,
+      90,
+      91,
+      92,
+      93,
+      94,
+      95,
+      96,
+      97,
+      98,
+      99,
+      100,
+      101,
+      102,
+      103,
+      104,
+      105,
+      106
     ],
     "policies": {
       "fixed": {
-        "avg_retention_at_review": 0.9677,
+        "avg_retention_at_review": 0.9733,
         "reviews": 168.0,
         "reviews_per_kp": 7.0,
-        "final_retention": 0.9566,
-        "final_mastery": 0.9721,
-        "efficiency": 0.1382,
-        "gate_violation_rate": 0.0238,
+        "final_retention": 0.9631,
+        "final_mastery": 0.9709,
+        "efficiency": 0.139,
+        "gate_violation_rate": 0.0153,
         "label": "固定间隔 1/2/4/7/15/30"
       },
       "fsrs": {
-        "avg_retention_at_review": 0.9282,
-        "reviews": 85.3333,
-        "reviews_per_kp": 3.5533,
-        "final_retention": 0.97,
-        "final_mastery": 0.9803,
-        "efficiency": 0.2616,
-        "gate_violation_rate": 0.0277,
+        "avg_retention_at_review": 0.9289,
+        "reviews": 82.08,
+        "reviews_per_kp": 3.42,
+        "final_retention": 0.9744,
+        "final_mastery": 0.9828,
+        "efficiency": 0.2724,
+        "gate_violation_rate": 0.0217,
         "label": "纯 FSRS-4.5"
       },
       "gated": {
-        "avg_retention_at_review": 0.9314,
-        "reviews": 88.6667,
-        "reviews_per_kp": 3.6933,
-        "final_retention": 0.9722,
-        "final_mastery": 0.9855,
-        "efficiency": 0.2529,
-        "gate_violation_rate": 0.0267,
+        "avg_retention_at_review": 0.9324,
+        "reviews": 83.43,
+        "reviews_per_kp": 3.476,
+        "final_retention": 0.975,
+        "final_mastery": 0.9844,
+        "efficiency": 0.2691,
+        "gate_violation_rate": 0.0204,
         "label": "FSRS + 掌握度调制"
       },
       "dual": {
-        "avg_retention_at_review": 0.9312,
-        "reviews": 88.6667,
-        "reviews_per_kp": 3.6967,
-        "final_retention": 0.9737,
-        "final_mastery": 0.9851,
-        "efficiency": 0.2531,
-        "gate_violation_rate": 0.019,
+        "avg_retention_at_review": 0.932,
+        "reviews": 84.12,
+        "reviews_per_kp": 3.5046,
+        "final_retention": 0.9731,
+        "final_mastery": 0.985,
+        "efficiency": 0.2667,
+        "gate_violation_rate": 0.0207,
         "label": "双通道 + 前置门控（本系统）"
       }
     },
     "note": "avg_retention_at_review 为复习时点的记忆保留率；efficiency = 平均保留率 / 每知识点复习次数。"
   },
-  "runtime_sec": 2.745
+  "runtime_sec": 12.122
 }

@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """端到端自测：在临时数据库上启动独立端口，覆盖核心 API。
 
 运行： python scripts/selftest.py
@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -26,6 +27,10 @@ dbmod.init_db(reset=True)
 from http.server import ThreadingHTTPServer  # noqa: E402
 
 from cuoti import app as appmod  # noqa: E402
+
+# 自测服务不启用主应用登录；真实运行时 .env 中的 MAIN_AUTH_* 仍生效。
+os.environ["MAIN_AUTH_USER"] = ""
+os.environ["MAIN_AUTH_PASSWORD"] = ""
 
 
 class QuietHandler(appmod.Handler):
@@ -81,6 +86,8 @@ def main():
     check("首页返回每日题目计划", st["plan"]["total"] >= 1 and len(st["due_preview"]) >= 1,
           f"plan={st['plan']['total']}")
     check("state.llm 字段完整", "mode" in st["llm"] and "model" in st["llm"])
+    check("state.embedding_backend 字段", bool(st["stats"].get("embedding_backend")),
+          st["stats"].get("embedding_backend"))
     check("state 首页溯源回退", len(st["recent_traces"]) >= 1)
 
     code, kg = get_json("/api/kg")
@@ -132,6 +139,21 @@ def main():
     check("GET /api/questions/{id}", code == 200 and detail["id"] == new_id
           and detail["trace"]["root_cause"] != "")
 
+    code, search = get_json("/api/questions?q=UDP&limit=10")
+    check("GET /api/questions?q= 语义/词面检索", code == 200 and search["total"] >= 1,
+          f"hits={search['total']}")
+
+    # 外部 Origin 的写请求必须被拒绝（默认 Basic Auth 未开启，仅测试 CSRF 防护）
+    req = urllib.request.Request(
+        BASE + "/api/questions", data=b"{}", method="POST",
+        headers={"Content-Type": "application/json", "Origin": "http://evil.example"})
+    try:
+        urllib.request.urlopen(req, timeout=30)
+        blocked = False
+    except urllib.error.HTTPError as e:
+        blocked = e.code == 403
+    check("外部 Origin 写请求拒绝", blocked)
+
     code, rv = get_json("/api/review/today")
     check("GET /api/review/today", code == 200 and len(rv["items"]) > 0,
           f"items={len(rv['items'])}")
@@ -159,10 +181,16 @@ def main():
           f"new={rep['summary']['new_questions']} plan={len(rep['plan'])}")
     code, md = get("/api/report/weekly?format=md")
     check("报告 Markdown 导出", code == 200 and "# 错题溯源" in md and "溯源链" in md)
+    code, hist = get_json("/api/reports")
+    check("GET /api/reports 历史接口", code == 200 and len(hist.get("items") or []) >= 1,
+          f"history={len(hist.get('items') or [])}")
 
     code, bench = get_json("/api/bench")
     check("GET /api/bench", code == 200 and bench["trace"]["top3"] > 0.9,
           f"top1={bench['trace']['top1']}, top3={bench['trace']['top3']}")
+    check("bench 后端与缓存版本", bool(bench.get("embedding_backend"))
+          and bench.get("bench_version") is not None,
+          f"{bench.get('embedding_backend')} v{bench.get('bench_version')}")
 
     code, health = get_json("/api/health")
     check("GET /api/health", code == 200 and health["ok"])

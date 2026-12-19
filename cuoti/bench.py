@@ -20,11 +20,12 @@ from .core.retrieve import HybridIndex
 from .core.scheduler import bkt_update, due_items, fsrs_retrievability, fsrs_update
 
 FIXED_INTERVALS = [1, 2, 4, 7, 15, 30, 60, 120]
+BENCH_VERSION = 2
 ERROR_TYPES = ["概念性错误", "程序性错误", "计算性错误", "审题错误", "策略性错误"]
 
 
 # ---------------------------------------------------------------- 1. 溯源
-def bench_trace(conn: sqlite3.Connection, kg: KnowledgeGraph, samples: int = 80,
+def bench_trace(conn: sqlite3.Connection, kg: KnowledgeGraph, samples: int = 5000,
                 seed: int = 42) -> dict:
     rng = random.Random(seed)
     eligible = []
@@ -169,7 +170,7 @@ def bench_retrieval(conn: sqlite3.Connection, index: HybridIndex) -> dict:
         "recall_at_5": round(rec[5] / n, 4),
         "mrr": round(rr / n, 4),
         "misses": fails,
-        "route": "vector + BM25 + graph expansion, RRF(k=60)",
+        "route": "semantic+hash vector + BM25 + graph expansion, RRF(k=60)",
     }
 
 
@@ -249,7 +250,9 @@ def _simulate(kg: KnowledgeGraph, policy: str, days: int = 90, seed: int = 7) ->
     }
 
 
-def bench_scheduling(kg: KnowledgeGraph, seeds: tuple[int, ...] = (7, 21, 42)) -> dict:
+def bench_scheduling(kg: KnowledgeGraph, seeds: tuple[int, ...] | None = None) -> dict:
+    if seeds is None:
+        seeds = tuple(range(7, 107))
     policies = ["fixed", "fsrs", "gated", "dual"]
     out: dict[str, dict] = {}
     for policy in policies:
@@ -273,6 +276,7 @@ def run_bench(conn: sqlite3.Connection, kg: KnowledgeGraph, index: HybridIndex) 
     t0 = datetime.now()
     result = {
         "generated_at": t0.strftime("%Y-%m-%d %H:%M:%S"),
+        "bench_version": BENCH_VERSION,
         "graph": kg.stats(),
         "embedding_backend": index.vector_backend,
         "trace": bench_trace(conn, kg),

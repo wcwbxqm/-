@@ -517,6 +517,24 @@ class Handler(BaseHTTPRequestHandler):
                                               max_questions=get_preferences(conn)["plan_per_subject"]))
                 plans = _plans_by_subject(conn, kg, refresh=refresh)
                 return self.json(_merge_plans(plans))
+            if path == "/api/reports":
+                limit = max(1, min(50, int((qs.get("limit") or ["20"])[0])))
+                rows = conn.execute(
+                    "SELECT week,payload,created_at FROM reports WHERE user_id=? "
+                    "ORDER BY created_at DESC LIMIT ?", (USER_ID, limit)).fetchall()
+                items = []
+                for row in rows:
+                    try:
+                        payload = json.loads(row["payload"] or "{}")
+                    except Exception:
+                        payload = {}
+                    items.append({
+                        "week": row["week"], "created_at": row["created_at"],
+                        "summary": payload.get("summary") or {},
+                        "diagnosis": payload.get("diagnosis") or "",
+                        "plan_count": len(payload.get("plan") or []),
+                    })
+                return self.json({"items": items})
             if path == "/api/report/weekly":
                 rep = report.weekly(conn, kg)
                 try:
@@ -537,8 +555,19 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/bench":
                 cached = DATA_DIR / "results.json"
                 if cached.exists():
-                    return self.json(json.loads(cached.read_text(encoding="utf-8")))
-                return self.json(bench_mod.run_bench(conn, kg, index))
+                    try:
+                        data = json.loads(cached.read_text(encoding="utf-8"))
+                        if (data.get("embedding_backend") == index.vector_backend
+                                and data.get("bench_version") == bench_mod.BENCH_VERSION):
+                            return self.json(data)
+                    except Exception:
+                        pass
+                result = bench_mod.run_bench(conn, kg, index)
+                try:
+                    bench_mod.save(result)
+                except Exception:
+                    pass
+                return self.json(result)
             if path == "/api/llm/status":
                 return self.json(llm.status())
             if path == "/api/health":
@@ -823,14 +852,21 @@ class Handler(BaseHTTPRequestHandler):
         os.environ["LLM_API_KEY"] = api_key
         os.environ["LLM_BASE_URL"] = base_url
         os.environ["LLM_MODEL"] = model
+        stored = False
+        try:
+            from .core.secret_store import set_llm_key
+            stored = set_llm_key(api_key)
+        except Exception:
+            stored = False
         env_path = BASE_DIR / ".env"
         lines = []
         if env_path.exists():
             lines = [ln for ln in env_path.read_text(encoding="utf-8").splitlines()
                      if not ln.startswith(("LLM_API_KEY=", "LLM_BASE_URL=", "LLM_MODEL="))]
-        lines += [f"LLM_API_KEY={api_key}", f"LLM_BASE_URL={base_url}", f"LLM_MODEL={model}"]
+        # 只把非敏感的 base_url/model 写回 .env；Key 优先进入系统凭据库。
+        lines += [f"LLM_BASE_URL={base_url}", f"LLM_MODEL={model}"]
         env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        return self.json({"ok": True, "llm": llm.status()})
+        return self.json({"ok": True, "key_stored": stored, "llm": llm.status()})
 
 
 def main(host: str = "127.0.0.1", port: int | None = None):

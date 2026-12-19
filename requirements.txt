@@ -1,6 +1,7 @@
 # 运行原型所需的最小依赖
 numpy>=1.26
 Pillow>=10.0
+keyring>=24  # 可选：把 API Key 存进系统凭据库；缺失时回退环境变量
 
 # 仅生成 Word 中期报告时需要
 python-docx>=1.1
