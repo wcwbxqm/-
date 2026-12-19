@@ -1,0 +1,7 @@
+*.pdf binary
+*.docx binary
+*.pptx binary
+*.mp4 binary
+*.png binary
+*.bat text eol=crlf
+*.sh text eol=lf

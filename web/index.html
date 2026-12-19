@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>回溯 · 错题溯源与自适应复习</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <aside>
+      <div id="brand">
+        <svg width="36" height="36" viewBox="0 0 36 36">
+          <rect width="36" height="36" rx="11" fill="#3658df" />
+          <path
+            stroke="white"
+            stroke-width="2.6"
+            stroke-linecap="round"
+            fill="none"
+            d="M10 26V12m0 10Q23 21 24 10"
+          />
+          <circle cx="10" cy="11" r="3" fill="white" />
+          <circle cx="25" cy="10" r="3.4" fill="#a7f1cc" /></svg
+        >回溯
+      </div>
+      <div id="switch">
+        <select id="sub" aria-label="当前科目"></select
+        ><button aria-label="新建科目" title="新建科目" onclick="newSubject()">
+          ＋
+        </button>
+      </div>
+      <nav></nav>
+    </aside>
+    <main>
+      <header>
+        <div>
+          <small id="date"></small>
+          <h1></h1>
+        </div>
+        <div id="tools"></div>
+      </header>
+      <section id="body"></section>
+    </main>
+    <dialog>
+      <button aria-label="关闭" class="close" onclick="this.parentNode.close()">
+        ×
+      </button>
+      <div id="dialog"></div>
+    </dialog>
+    <div role="status" id="toast"></div>
+    <script src="/app.js"></script>
+  </body>
+</html>

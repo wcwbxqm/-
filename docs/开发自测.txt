@@ -1,0 +1,21 @@
+test_bad_files (test_flow.Flow.test_bad_files) ... invalid pdf header: b'broke'
+EOF marker not found
+EOF marker not found
+ok
+test_document_split (test_flow.Flow.test_document_split) ... ok
+test_example_error_and_trace (test_flow.Flow.test_example_error_and_trace) ... ok
+test_intervals_and_prerequisite_threshold (test_flow.Flow.test_intervals_and_prerequisite_threshold) ... ok
+test_offline_invalid_model (test_flow.Flow.test_offline_invalid_model) ... ok
+test_pending_and_correction (test_flow.Flow.test_pending_and_correction) ... ok
+test_port_boundary (test_flow.Flow.test_port_boundary) ... ok
+test_real_ocr (test_flow.Flow.test_real_ocr) ... ok
+test_reference_model_fixture (test_flow.Flow.test_reference_model_fixture) ... ok
+test_reuse_answer_only_in_subject (test_flow.Flow.test_reuse_answer_only_in_subject) ... ok
+test_review_report_due (test_flow.Flow.test_review_report_due) ... ok
+test_seed_and_reopen (test_flow.Flow.test_seed_and_reopen) ... ok
+test_subject_scope_and_suggestions (test_flow.Flow.test_subject_scope_and_suggestions) ... ok
+
+----------------------------------------------------------------------
+Ran 13 tests in 4.969s
+
+OK
