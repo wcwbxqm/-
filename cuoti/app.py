@@ -184,6 +184,7 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
             "week_accuracy": round(float(week["ok"] or 0) / week_n, 3) if week_n else 0.0,
             "streak": streak,
             "avg_difficulty": round(float(stats_row["d"] or 0.5), 3),
+            "embedding_backend": index.vector_backend,
         },
         "due_preview": plan["tasks"][:4],
         "subjects": _subject_names(kg),
@@ -339,6 +340,47 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # 精简日志
         sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
 
+    def _origin_ok(self) -> bool:
+        """拒绝来自外部网页的跨站写请求；本机脚本/同源页面不受影响。"""
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True
+        allow = {o.strip() for o in os.environ.get(
+            "MAIN_ALLOWED_ORIGINS", "").split(",") if o.strip()}
+        if origin in allow:
+            return True
+        try:
+            host = urlparse(origin).hostname or ""
+        except Exception:
+            return False
+        return host in ("127.0.0.1", "localhost", "::1")
+
+    def _auth_ok(self) -> bool:
+        user = os.environ.get("MAIN_AUTH_USER", "")
+        password = os.environ.get("MAIN_AUTH_PASSWORD", "")
+        if not user and not password:
+            return True
+        raw = self.headers.get("Authorization", "")
+        if not raw.startswith("Basic "):
+            return False
+        try:
+            got = base64.b64decode(raw[6:]).decode("utf-8")
+        except Exception:
+            return False
+        return got == f"{user}:{password}"
+
+    def _require_auth(self) -> bool:
+        if self._auth_ok():
+            return True
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="cuoti-trace"')
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        body = "需要登录".encode("utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        return False
+
     # -------- 响应工具
     def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None):
         self.send_response(code)
@@ -369,6 +411,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # -------- 路由
     def do_GET(self):
+        if not self._require_auth():
+            return
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
@@ -385,8 +429,12 @@ class Handler(BaseHTTPRequestHandler):
             self.json({"error": str(e)}, 500)
 
     def do_POST(self):
+        if not self._require_auth():
+            return
         parsed = urlparse(self.path)
         path = parsed.path
+        if not self._origin_ok():
+            return self.json({"error": "origin not allowed"}, 403)
         try:
             if path.startswith("/api/"):
                 return self.handle_api_post(path, self.read_json())

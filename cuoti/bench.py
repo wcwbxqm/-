@@ -274,6 +274,7 @@ def run_bench(conn: sqlite3.Connection, kg: KnowledgeGraph, index: HybridIndex) 
     result = {
         "generated_at": t0.strftime("%Y-%m-%d %H:%M:%S"),
         "graph": kg.stats(),
+        "embedding_backend": index.vector_backend,
         "trace": bench_trace(conn, kg),
         "retrieval": bench_retrieval(conn, index),
         "scheduling": bench_scheduling(kg),

@@ -167,7 +167,7 @@ s = prs.slides.add_slide(BLANK); bg(s)
 title(s, "核心技术：不是只调一个大模型接口")
 techs = [
     ("本地 OCR", "RapidOCR / PP-OCR ONNX\nCPU 识别，结果可人工改\n不把图片交给视觉模型", "识别"),
-    ("图增强检索", "字符 n-gram 哈希 + BM25\n知识图谱扩展 + RRF 融合\n先按科目过滤，避免跨科", "召回"),
+    ("图增强检索", "BGE 语义向量（无模型时回退哈希）\n+ BM25 + 知识图谱扩展 + RRF 融合\n先按科目过滤，避免跨科", "召回"),
     ("溯源与排期", "连续掌握度上的 noisy-AND\n两阶段补漏链\nFSRS + BKT + 前置门控", "决策"),
 ]
 for i, (head, body, tag) in enumerate(techs):

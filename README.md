@@ -5,7 +5,7 @@
 把「拍照 → 识别 → 理解 → 溯源 → 排期」串成一条闭环：不只记录错题，而是解释错因、定位薄弱先修，并按遗忘规律安排复习。
 
 - 知识图谱：119 个知识点 / 160 条先修边；覆盖初中、高中、大学；数学、物理、计算机408 分科展示
-- 三路混合检索：向量（字符 n-gram 哈希）、BM25、图扩展，RRF 融合
+- 三路混合检索：语义向量（本地 BGE 可用时启用，否则回退字符 n-gram 哈希）、BM25、图扩展，RRF 融合
 - 可解释溯源：noisy-AND 主导缺陷、两阶段补漏链、BKT 证据回写
 - 自适应排期：FSRS-4.5 记忆通道、BKT 掌握通道、前置门控
 - 每日计划：数学、物理、计算机408 各 4 个复习任务、共 12 个/天；用户错题优先，错题不足时按知识图谱生成题目；生成题先检索网络原题参考
@@ -64,7 +64,7 @@ curl -X POST http://<教师机IP>:8788/api/ai/preferences \
   -d '{"plan_per_subject":3,"focus":"基础巩固","study_prompt":"优先概念理解，少做计算量大的题。"}'
 ```
 
-主应用的题目、文档、重置等 API 在 8788 上返回 404，不会暴露。AI API 默认不开放跨域，浏览器调用时需在 `.env` 配置 `AI_ALLOWED_ORIGINS`；建议同时设置 `AI_API_TOKEN`，学生请求需带 `X-API-Key`。
+主应用的题目、文档、重置等 API 在 8788 上返回 404，不会暴露。主应用默认只监听本机，并拒绝外部网页 Origin 的写请求；需要多人共用同一台机器时，可在 `.env` 设置 `MAIN_AUTH_USER` / `MAIN_AUTH_PASSWORD` 启用 Basic Auth。AI API 默认不开放跨域，浏览器调用时需在 `.env` 配置 `AI_ALLOWED_ORIGINS`；建议同时设置 `AI_API_TOKEN`，学生请求需带 `X-API-Key`。
 
 Windows 防火墙只需放行 8788：
 
@@ -144,8 +144,8 @@ python -m cuoti.bench
 | 溯源 Top-1 / Top-3 | 61.3% / 96.3% |
 | 溯源 MRR | 0.774 |
 | 溯源基线 Top-1（直接知识点 / 最低掌握度） | 32.5% / 48.8% |
-| 知识点检索 Recall@1 / @3 / @5 | 74.7% / 91.8% / 95.9% |
-| 检索 MRR | 0.839 |
+| 知识点检索 Recall@1 / @3 / @5 | 72.4% / 93.5% / 97.1% |
+| 检索 MRR | 0.833 |
 | 90 天排期复习量（双通道） | 3.70 次/知识点 |
 | 最终掌握度（双通道） | 98.5% |
 | 先修违规率（双通道 / 纯 FSRS） | 1.90% / 2.77% |
@@ -167,9 +167,11 @@ python scripts/selftest.py
 ## 技术说明与边界
 
 - **OCR**：默认使用 RapidOCR（PP-OCR 的 ONNX 版本，CPU 可跑），同时保留 PaddleOCR / LaTeX-OCR 适配器。首次使用前执行 `pip install -r requirements-ocr.txt`；文件导入需 `pip install -r requirements-import.txt`；真实手写与公式精度仍需评测。
-- **嵌入**：默认使用字符 n-gram 哈希向量（免训练、可复现），接口可替换为 bge-m3 等模型。
+- **嵌入**：`EMBED_BACKEND=auto`（默认）时，本地 `data/models/bge-small-zh-v1.5` 存在就使用 BGE 语义向量；没有模型或加载失败时回退字符 n-gram 哈希。模型不随仓库提交，下载与缓存见 `scripts/download_semantic_model.py`。
 - **大模型**：未配置 Key 时走离线规则引擎；两种引擎输出同一 Schema，下游无感知。
 - **单用户**：数据库预留 `user_id`，多用户与教师端列入下一阶段。
+- **语义模型**：`pip install -r requirements-semantic.txt`，再运行 `python scripts/download_semantic_model.py`；未安装/未下载时自动回退哈希检索。
+- **交付打包**：`python scripts/package_release.py` 会生成 `dist/` 压缩包，自动排除 `.env`、数据库、上传文件、模型和缓存。
 
 ## 答辩交付物
 

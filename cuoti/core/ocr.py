@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""多模态采集：图像质检 + OCR/公式识别适配。
+"""图像/文本采集：图像质检 + OCR + 文本中的公式片段提取。
 
-真实部署链路：RapidOCR（PP-OCR 的 ONNX 版本，Du et al., 2020）识别印刷/手写文本，
-LaTeX-OCR（Blecher, 2022）或 Nougat（Blecher et al., 2024）还原公式，
-识别结果与原图共同送入多模态大模型校正。
+当前实现：RapidOCR（PP-OCR 的 ONNX 版本，Du et al., 2020）识别印刷/手写文本，
+再从识别文本中提取公式片段；没有接入视觉大模型，也没有完整公式 OCR。
+LaTeX-OCR / Nougat 属于后续可选方向，当前复杂公式需要人工校正。
 
 本仓库在无 GPU、无 OCR 模型的环境下提供两条可演示路径：
 1) 图片内嵌识别结果（PNG tEXt 元数据，由 scripts/make_demo_images.py 生成）；

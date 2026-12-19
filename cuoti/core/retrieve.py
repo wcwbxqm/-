@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """三路混合检索：向量 + 关键词(BM25) + 图谱扩展，RRF 融合。
 
 设计参考 LightRAG（Guo et al., 2024）的 dual-level retrieval 与
@@ -7,15 +7,17 @@ Reciprocal Rank Fusion（Cormack et al., 2009）。
 """
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 
 import numpy as np
 
 from .bm25 import BM25
 from .db import get_conn
-from .config import RRF_K
+from .config import DATA_DIR, EMBED_DIM, RRF_K
 from .embed import cosine, unpack, vectorize
 from .kg import KnowledgeGraph
+from .semantic import SemanticEmbedder
 from .text import normalize, tokenize
 
 
@@ -35,10 +37,14 @@ class HybridIndex:
         # 索引持有独立的只读连接，避免与请求级连接生命周期耦合
         self.conn = get_conn()
         self.kg = kg
+        self.semantic = SemanticEmbedder()
+        self.vector_backend = "hash"
         self.kp_ids: list[str] = []
-        self.kp_matrix = np.zeros((0, 768), dtype=np.float32)
+        self.kp_matrix = np.zeros((0, EMBED_DIM), dtype=np.float32)
+        self.kp_semantic = None
         self.q_ids: list[str] = []
-        self.q_matrix = np.zeros((0, 768), dtype=np.float32)
+        self.q_matrix = np.zeros((0, EMBED_DIM), dtype=np.float32)
+        self.q_semantic = None
         self.kp_bm25 = BM25()
         self.q_bm25 = BM25()
         self.rebuild()
@@ -51,11 +57,13 @@ class HybridIndex:
         if kp_rows:
             self.kp_matrix = np.stack([unpack(r["embedding"]) for r in kp_rows])
         else:
-            self.kp_matrix = np.zeros((0, 768), dtype=np.float32)
+            self.kp_matrix = np.zeros((0, EMBED_DIM), dtype=np.float32)
         self.kp_bm25 = BM25()
+        kp_texts = []
         for r in kp_rows:
             text = f"{r['name']} {r['name']} {r['name']} {r['aliases']} {r['description']}"
             self.kp_bm25.add(r["id"], tokenize(text))
+            kp_texts.append(f"{r['name']}；{r['aliases']}；{r['description']}")
 
         q_rows = list(self.conn.execute(
             "SELECT id,stem,answer,embedding FROM questions"))
@@ -63,19 +71,60 @@ class HybridIndex:
         if q_rows:
             self.q_matrix = np.stack([unpack(r["embedding"]) for r in q_rows])
         else:
-            self.q_matrix = np.zeros((0, 768), dtype=np.float32)
+            self.q_matrix = np.zeros((0, EMBED_DIM), dtype=np.float32)
         self.q_bm25 = BM25()
+        q_texts = []
         for r in q_rows:
             self.q_bm25.add(r["id"], tokenize(f"{r['stem']} {r['answer'] or ''}"))
+            q_texts.append(f"{r['stem']} {r['answer'] or ''}".strip())
+
+        # 语义矩阵只在本地模型存在时构建；失败则继续使用哈希向量。
+        self.kp_semantic = None
+        self.q_semantic = None
+        self.vector_backend = "hash"
+        if self.semantic.available:
+            try:
+                signature = hashlib.md5((
+                    self.semantic.backend + "\n" + "\n".join(kp_texts) +
+                    "\n--QUESTIONS--\n" + "\n".join(q_texts)).encode("utf-8")).hexdigest()
+                cache_path = DATA_DIR / "semantic_cache.npz"
+                kp_sem = q_sem = None
+                if cache_path.exists():
+                    try:
+                        cached = np.load(cache_path)
+                        if str(cached["signature"]) == signature:
+                            kp_sem = cached["kp"].astype(np.float32)
+                            q_sem = cached["q"].astype(np.float32)
+                    except Exception:
+                        kp_sem = q_sem = None
+                if kp_sem is None or q_sem is None:
+                    kp_sem = self.semantic.encode(kp_texts) if kp_texts else None
+                    q_sem = self.semantic.encode(q_texts) if q_texts else None
+                    if kp_sem is not None and q_sem is not None:
+                        try:
+                            np.savez(cache_path, signature=signature, kp=kp_sem, q=q_sem)
+                        except Exception:
+                            pass
+                if kp_sem is not None and q_sem is not None:
+                    self.kp_semantic = kp_sem
+                    self.q_semantic = q_sem
+                    self.vector_backend = self.semantic.backend
+            except Exception as exc:
+                print(f"[semantic] 向量构建失败，回退哈希: {exc}")
 
     # ---------------------------------------------------------- 知识点检索
     def search_kps(self, query: str, top_k: int = 5, subject: str = "") -> list[dict]:
         query = normalize(query)
         if not query:
             return []
-        qv = vectorize(query)
-
-        vec_scores = self.kp_matrix @ qv if len(self.kp_ids) else np.zeros(0)
+        vec_scores = np.zeros(len(self.kp_ids))
+        if self.kp_semantic is not None:
+            qv = self.semantic.encode_one(query, query=True)
+            if qv is not None:
+                vec_scores = self.kp_semantic @ qv
+        if self.kp_semantic is None or not np.any(vec_scores):
+            qv = vectorize(query)
+            vec_scores = self.kp_matrix @ qv if len(self.kp_ids) else np.zeros(0)
         allowed = None
         if subject:
             allowed = {kid for kid, n in self.kg.nodes.items()
@@ -132,6 +181,7 @@ class HybridIndex:
                 "stage": node.get("stage", ""),
                 "chapter": node.get("chapter", ""),
                 "score": round(float(score), 5),
+                "vector_backend": self.vector_backend,
                 "parts": {
                     "vector": round(float(vec_scores[self.kp_ids.index(kp_id)])
                                     if kp_id in self.kp_ids else 0.0, 4),
@@ -145,8 +195,16 @@ class HybridIndex:
     def search_questions(self, query: str, top_k: int = 5,
                          kp_ids: list[str] | None = None) -> list[dict]:
         query = normalize(query)
-        qv = vectorize(query) if query else np.zeros(768, dtype=np.float32)
-        vec_scores = self.q_matrix @ qv if len(self.q_ids) else np.zeros(0)
+        vec_scores = np.zeros(len(self.q_ids))
+        if query and self.q_semantic is not None:
+            qv = self.semantic.encode_one(query, query=True)
+            if qv is not None:
+                vec_scores = self.q_semantic @ qv
+        if not query:
+            vec_scores = np.zeros(len(self.q_ids))
+        elif self.q_semantic is None or not np.any(vec_scores):
+            qv = vectorize(query)
+            vec_scores = self.q_matrix @ qv if len(self.q_ids) else np.zeros(0)
         vec_rank = [self.q_ids[i] for i in np.argsort(-vec_scores)[: max(10, top_k * 4)]]
         bm25_hits = self.q_bm25.search(tokenize(query), limit=max(10, top_k * 4)) if query else []
         bm25_rank = [q for q, _ in bm25_hits]
@@ -186,6 +244,7 @@ class HybridIndex:
                 "error_type": row["error_type"],
                 "difficulty": row["difficulty"],
                 "score": round(float(score), 5),
+                "vector_backend": self.vector_backend,
                 "parts": {
                     "vector": round(float(vec_scores[self.q_ids.index(qid)])
                                     if qid in self.q_ids else 0.0, 4),

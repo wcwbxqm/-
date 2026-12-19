@@ -6,5 +6,8 @@ data/app.db-wal
 data/app.db-shm
 data/uploads/
 data/chrome-profile/
+data/models/
+data/semantic_cache.npz
 docs/page_*.png
 *.log
+dist/

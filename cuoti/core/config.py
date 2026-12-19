@@ -14,6 +14,10 @@ DB_PATH = DATA_DIR / "app.db"
 # 检索 / 图谱参数
 EMBED_DIM = 768
 RRF_K = 60.0
+# auto：本地有 BGE 模型就用语义向量，否则回退字符 n-gram；也可显式设 bge / hash
+EMBED_BACKEND = os.environ.get("EMBED_BACKEND", "auto").strip().lower()
+SEMANTIC_MODEL_DIR = Path(os.environ.get(
+    "SEMANTIC_MODEL_DIR", DATA_DIR / "models" / "bge-small-zh-v1.5"))
 
 # 排期参数（可通过环境变量调整；默认值为固定启发式参数）
 REVIEW_TARGET = float(os.environ.get("REVIEW_TARGET", "0.90"))   # 目标记忆保留率

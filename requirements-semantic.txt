@@ -1,0 +1,5 @@
+# 可选：语义检索后端（BAAI/bge-small-zh-v1.5）
+# 不安装时自动回退到字符 n-gram 哈希检索。
+transformers>=4.40
+torch>=2.2
+safetensors>=0.4

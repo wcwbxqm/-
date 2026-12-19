@@ -2,6 +2,7 @@
 """按知识图谱生成一道可作答的题目；无 LLM 时使用离线模板题。"""
 from __future__ import annotations
 
+import os
 import sqlite3
 
 from . import llm
@@ -23,6 +24,24 @@ def _is_duplicate(conn: sqlite3.Connection, stem: str) -> bool:
         if old.size and cosine(vec, old) > 0.93:
             return True
     return False
+
+
+def _verified(node: dict, stem: str, answer: str) -> bool:
+    """可选的第二遍模型核查；LLM_VERIFY=1 才启用，返回 False 时回退模板。"""
+    if os.environ.get("LLM_VERIFY", "0").strip() != "1":
+        return True
+    system = "你是课程答案核查员。只输出 JSON，不解释。"
+    user = (
+        f"科目：{node.get('subject', '')}\n知识点：{node.get('name', '')}\n"
+        f"题目：{stem}\n参考答案：{answer}\n"
+        "请判断参考答案是否覆盖题干、是否存在明显事实或计算错误。"
+        '返回 JSON：{"ok":true/false,"reason":"一句话"}'
+    )
+    try:
+        data = llm.chat_json(system, user, temperature=0.0, max_tokens=300)
+        return bool(data.get("ok"))
+    except Exception:
+        return True  # 核查接口失败时不丢弃题目，保留人工核对入口
 
 
 def _fallback(node: dict) -> dict:
@@ -101,6 +120,8 @@ def generate_question(conn: sqlite3.Connection, kg: KnowledgeGraph, kp_id: str) 
             return fallback
         if _is_duplicate(conn, stem):
             # 生成题与已有题目高度重复时退回离线模板，避免计划里反复出现同一道题。
+            return fallback
+        if not _verified(node, stem, answer):
             return fallback
         difficulty = float(data.get("difficulty") or 0.5)
         return {

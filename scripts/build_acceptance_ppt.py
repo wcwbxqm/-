@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """验收演示 PPT：以截图为主，不使用表格。"""
 from __future__ import annotations
 
@@ -222,7 +222,7 @@ s = prs.slides.add_slide(BLANK)
 bg(s)
 title(s, "三个核心机制")
 cards = [
-    ("混合检索", "score(d) = Σ w_r / (60 + rank_r(d))", "向量 1.0 · BM25 1.2 · 图扩展 0.8\n先按科目过滤，再做 RRF 融合"),
+    ("混合检索", "score(d) = Σ w_r / (60 + rank_r(d))", "语义向量 1.0（BGE） · BM25 1.2 · 图扩展 0.8\n先按科目过滤，再做 RRF 融合"),
     ("根因评分", "s(v) = (1-p)^0.8 · Πw^0.8\n       · λ^d · δ · (1+0.18e)", "softmax 置信度\n主导缺陷 → 最弱先修"),
     ("双状态排期", "R(t,S) = (1 + 19/81 · t/S)^-0.5\npriority = 0.45(1-R) + 0.35(1-p)\n           + 0.20·err + gate", "FSRS 记忆 · BKT 掌握\n前置门控进入优先级"),
 ]

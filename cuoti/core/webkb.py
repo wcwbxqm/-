@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import html
+import os
 import re
 import sqlite3
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -16,6 +18,32 @@ from .embed import pack, vectorize
 from .kg import KnowledgeGraph
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36"
+_RATE_LOCK = threading.Lock()
+_LAST_SEARCH_AT = 0.0
+
+
+def _allowed_domain(link: str) -> bool:
+    """可选的域名白名单：WEB_ALLOWED_DOMAINS 为空时不做限制。"""
+    raw = os.environ.get("WEB_ALLOWED_DOMAINS", "").strip()
+    if not raw:
+        return True
+    host = urllib.parse.urlparse(link).netloc.lower()
+    allowed = [d.strip().lower() for d in raw.split(",") if d.strip()]
+    return any(host == d or host.endswith("." + d) for d in allowed)
+
+
+def _rate_limit() -> None:
+    """同进程内控制 Bing 请求最小间隔，避免循环补全时突发请求。"""
+    global _LAST_SEARCH_AT
+    try:
+        interval = max(0.0, float(os.environ.get("WEB_SEARCH_MIN_INTERVAL", "0.8")))
+    except ValueError:
+        interval = 0.8
+    with _RATE_LOCK:
+        wait = interval - (time.time() - _LAST_SEARCH_AT)
+        if wait > 0:
+            time.sleep(wait)
+        _LAST_SEARCH_AT = time.time()
 
 
 def _creates_cycle(conn: sqlite3.Connection, src: str, dst: str) -> bool:
@@ -42,6 +70,7 @@ def search_web(query: str, limit: int = 5, timeout: int = 5) -> list[dict]:
     url = "https://www.bing.com/search?q=" + urllib.parse.quote_plus(query)
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     page = ""
+    _rate_limit()
     for attempt in range(2):
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -66,7 +95,7 @@ def search_web(query: str, limit: int = 5, timeout: int = 5) -> list[dict]:
         snippet = _clean(p.group(1)) if p else ""
         href = re.search(r'<h2>.*?<a[^>]*href="([^"]+)"', block, re.S)
         link = html.unescape(href.group(1)) if href else ""
-        if not link or link in seen_urls:
+        if not link or link in seen_urls or not _allowed_domain(link):
             continue
         seen_urls.add(link)
         refs.append({"title": title[:120], "snippet": snippet[:500], "url": link})

@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-19 17:44:58",
+  "generated_at": "2026-12-19 22:39:22",
   "graph": {
     "nodes": 119,
     "edges": 160,
@@ -10,6 +10,7 @@
     ],
     "max_depth": 16
   },
+  "embedding_backend": "bge-small-zh-v1.5",
   "trace": {
     "samples": 80,
     "top1": 0.6125,
@@ -76,10 +77,10 @@
   },
   "retrieval": {
     "queries": 170,
-    "recall_at_1": 0.7471,
-    "recall_at_3": 0.9176,
-    "recall_at_5": 0.9588,
-    "mrr": 0.8394,
+    "recall_at_1": 0.7235,
+    "recall_at_3": 0.9353,
+    "recall_at_5": 0.9706,
+    "mrr": 0.8327,
     "misses": [
       {
         "question": "已知二次函数 $y=x^{2}-4x+3$，求它的顶点坐标及最小值。",
@@ -87,9 +88,9 @@
         "predicted": [
           "shu_dingshi",
           "shu_erci",
-          "shu_peifang"
+          "shu_yiyuanerci"
         ],
-        "rank": 4
+        "rank": 5
       },
       {
         "question": "解方程 $2x^{2}-7x+3=0$。",
@@ -97,29 +98,29 @@
         "predicted": [
           "shu_yiyuan",
           "shu_yiyuanerci",
-          "shu_erci"
+          "shu_eryuan"
         ],
         "rank": 2
-      },
-      {
-        "question": "计算 $\\frac{x}{x-2}-\\frac{2}{x-2}$，并化简。",
-        "expected": "shu_fenshi",
-        "predicted": [
-          "shu_dingshi",
-          "shu_gen",
-          "shu_fenshi"
-        ],
-        "rank": 3
       },
       {
         "question": "在 $\\triangle ABC$ 中，$\\angle C=90^\\circ$，$AC=6$，$BC=8$，求 $AB$",
         "expected": "shu_gougu",
         "predicted": [
-          "shu_dingshi",
-          "shu_jihe",
-          "shu_erci"
+          "shu_youli",
+          "shu_gougu",
+          "gs_shulie"
         ],
-        "rank": null
+        "rank": 2
+      },
+      {
+        "question": "如图，$AB \\parallel CD$，$\\angle 1=65^\\circ$，求 $\\angle 2$ 的度数。",
+        "expected": "shu_pingxing",
+        "predicted": [
+          "shu_dingshi",
+          "shu_pingxing",
+          "shu_yicihanshu"
+        ],
+        "rank": 2
       },
       {
         "question": "已知 $\\vec{a}=(1,2)$，$\\vec{b}=(x,1)$，若 $\\vec{a}\\perp\\vec{b}$，求",
@@ -127,7 +128,7 @@
         "predicted": [
           "shu_dingshi",
           "shu_peifang",
-          "gs_jihe"
+          "shu_erci"
         ],
         "rank": null
       },
@@ -196,5 +197,5 @@
     },
     "note": "avg_retention_at_review 为复习时点的记忆保留率；efficiency = 平均保留率 / 每知识点复习次数。"
   },
-  "runtime_sec": 0.141
+  "runtime_sec": 2.745
 }
