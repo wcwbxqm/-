@@ -54,17 +54,26 @@ def main():
     else:
         check("合成数据规模", False, "data/synthetic/meta.json 缺失")
 
-    zips = sorted((ROOT / "dist").glob("*.zip"))
+    zips = sorted((ROOT / "dist").glob("*.zip"),
+                  key=lambda p: p.stat().st_mtime_ns, reverse=True)
     if zips:
-        z = zipfile.ZipFile(zips[-1])
+        z = zipfile.ZipFile(zips[0])
         names = set(z.namelist())
-        check("发布包排除敏感/大文件", ".env" not in names
-              and not any(n.startswith("data/synthetic/") for n in names)
-              and not any(n.startswith("data/models/") for n in names))
-        check("发布包包含校准与最新评测", "data/trace_calibration.json" in names
-              and "data/results.json" in names)
-        if "data/results.json" in names:
-            res = json.loads(z.read("data/results.json").decode("utf-8"))
+        prefix = "cuoti-trace/"
+
+        def has(rel):
+            return rel in names or prefix + rel in names
+
+        check("发布包排除敏感/大文件", not has(".env")
+              and not any(n.startswith(("data/synthetic/", "data/models/"))
+                          or n.startswith((prefix + "data/synthetic/", prefix + "data/models/"))
+                          for n in names))
+        check("发布包包含校准与最新评测", has("data/trace_calibration.json")
+              and has("data/results.json"))
+        if has("data/results.json"):
+            raw = z.read(prefix + "data/results.json") if prefix + "data/results.json" in names \
+                else z.read("data/results.json")
+            res = json.loads(raw.decode("utf-8"))
             check("发布包评测版本", res.get("bench_version") == 2
                   and res.get("trace", {}).get("samples") == 5000,
                   f"version={res.get('bench_version')} samples={res.get('trace', {}).get('samples')}")
