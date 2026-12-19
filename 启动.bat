@@ -6,6 +6,7 @@ set "PY=python"
 if defined CONDA_PREFIX set "PY=%CONDA_PREFIX%\python.exe"
 if exist "%USERPROFILE%\miniconda3\envs\cuoti\python.exe" set "PY=%USERPROFILE%\miniconda3\envs\cuoti\python.exe"
 if exist "%USERPROFILE%\anaconda3\envs\cuoti\python.exe" set "PY=%USERPROFILE%\anaconda3\envs\cuoti\python.exe"
+if exist "D:\Anaconda3\envs\cuoti\python.exe" set "PY=D:\Anaconda3\envs\cuoti\python.exe"
 if exist ".venv\Scripts\python.exe" set "PY=.venv\Scripts\python.exe"
 if defined CUOTI_PYTHON set "PY=%CUOTI_PYTHON%"
 "%PY%" -c "import numpy,PIL,docx,pypdf,pydantic,rapidocr_onnxruntime;from cuoti import app" >nul 2>nul
