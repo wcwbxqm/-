@@ -1,58 +1,86 @@
-# -*- coding: utf-8 -*-
-"""生成可交付的源码压缩包，自动排除本地密钥与运行态数据。
+"""按明确清单打包源码。不会递归扫描工作区、数据目录或本地配置。"""
 
-用法：
-    python scripts/package_release.py
-输出：
-    dist/cuoti-trace-release-YYYYMMDD-HHMMSS.zip
-"""
-from __future__ import annotations
-
-import sys
-import zipfile
 from datetime import datetime
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / "dist"
-EXCLUDE_DIRS = {
-    ".git", "__pycache__", ".venv", "dist",
-    "data/models", "data/uploads", "data/chrome-profile",
-}
-EXCLUDE_FILES = {
-    ".env", "data/app.db", "data/app.db-wal", "data/app.db-shm",
-    "data/semantic_cache.npz",
-}
-EXCLUDE_SUFFIXES = (".pyc", ".pyo", ".log")
+FILES = [
+    "README.md",
+    "启动.bat",
+    "run.py",
+    ".gitignore",
+    ".env.example",
+    "requirements.txt",
+    "requirements-import.txt",
+    "requirements-ocr.txt",
+    "requirements-formula.txt",
+    "requirements-semantic.txt",
+    "web/index.html",
+    "web/app.js",
+    "web/styles.css",
+    "docs/局限与整改.md",
+    "docs/公开题库自查.json",
+    "scripts/prepare_models.py",
+    "scripts/download_semantic_model.py",
+    "scripts/evaluate.py",
+    "scripts/selftest.py",
+    "scripts/simulate_long_use.py",
+    "scripts/package_release.py",
+    "tests/fixtures/fraction.png",
+    "tests/test_revision.py",
+    "data/demo_images/q1_quadratic.png",
+    "cuoti/resources/LICENSE.zh_vectors",
+    "cuoti/resources/zh_vectors.npz",
+    "cuoti/resources/README.md",
+]
+MODULES = ["__init__", "app", "access", "ai_api", "bench"]
+CORE = [
+    "__init__",
+    "bm25",
+    "config",
+    "db",
+    "embed",
+    "importer",
+    "kg",
+    "llm",
+    "ocr",
+    "personal",
+    "plan",
+    "quality",
+    "question_gen",
+    "report",
+    "retrieve",
+    "scheduler",
+    "seed_cs",
+    "seed_kg",
+    "semantic",
+    "static_vectors",
+    "text",
+    "trace",
+    "understand",
+    "webkb",
+]
 
 
-def excluded(rel: Path) -> bool:
-    posix = rel.as_posix()
-    if any(posix == d or posix.startswith(d + "/") for d in EXCLUDE_DIRS):
-        return True
-    if posix in EXCLUDE_FILES:
-        return True
-    return rel.name.endswith(EXCLUDE_SUFFIXES)
+def members():
+    for name in [*FILES, *(f"cuoti/{m}.py" for m in MODULES), *(f"cuoti/core/{m}.py" for m in CORE)]:
+        path = ROOT / name
+        if not path.is_file() or path.resolve() != path:
+            raise ValueError("缺失或链接文件 " + name)
+        yield name
 
 
-def main() -> None:
+def main():
+    names = list(members())
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    target = OUT_DIR / f"cuoti-trace-release-{stamp}.zip"
-    count = 0
-    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for path in sorted(ROOT.rglob("*")):
-            if not path.is_file():
-                continue
-            rel = path.relative_to(ROOT)
-            if excluded(rel):
-                continue
-            zf.write(path, rel.as_posix())
-            count += 1
-    print(f"packaged {count} files -> {target}")
-    print("已排除 .env、数据库、上传文件、本地模型与缓存。")
+    archive = OUT_DIR / datetime.now().strftime("cuoti-trace-%Y%m%d-%H%M%S.zip")
+    with ZipFile(archive, "x", ZIP_DEFLATED) as z:
+        for name in names:
+            z.write(ROOT / name, "cuoti-trace/" + name)
+    print(archive)
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8")
     main()

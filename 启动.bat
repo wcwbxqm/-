@@ -1,35 +1,26 @@
 @echo off
 setlocal
+chcp 65001 >nul
 cd /d "%~dp0"
-echo ============================================
-echo   Cuoti Trace - Midterm Demo
-echo ============================================
-
-set "PY=D:\Anaconda3\python.exe"
-if not exist "%PY%" (
-  where python >nul 2>nul
-  if errorlevel 1 (
-    echo [ERROR] Python not found.
-    echo Install Python 3.12+ and the requirements first.
-    pause
-    exit /b 1
-  )
-  set "PY=python"
-)
-
-"%PY%" -c "import numpy, PIL, rapidocr_onnxruntime, docx, pypdf" >nul 2>nul
+set "PY=python"
+if defined CONDA_PREFIX set "PY=%CONDA_PREFIX%\python.exe"
+if exist "%USERPROFILE%\miniconda3\envs\cuoti\python.exe" set "PY=%USERPROFILE%\miniconda3\envs\cuoti\python.exe"
+if exist "%USERPROFILE%\anaconda3\envs\cuoti\python.exe" set "PY=%USERPROFILE%\anaconda3\envs\cuoti\python.exe"
+if exist ".venv\Scripts\python.exe" set "PY=.venv\Scripts\python.exe"
+if defined CUOTI_PYTHON set "PY=%CUOTI_PYTHON%"
+"%PY%" -c "import numpy,PIL,docx,pypdf,pydantic,rapidocr_onnxruntime;from cuoti import app" >nul 2>nul
 if errorlevel 1 (
-  echo [ERROR] Python dependencies are incomplete.
-  echo Run:
-  echo   "%PY%" -m pip install -r requirements.txt -r requirements-ocr.txt -r requirements-import.txt
+  echo Open VS Code in this folder and run:
+  echo   conda create -n cuoti python=3.12 -y
+  echo   conda activate cuoti
+  echo   python -m pip install -r requirements.txt -r requirements-formula.txt
+  echo   python scripts/prepare_models.py
+  echo   python run.py
   pause
   exit /b 1
 )
-
-echo Main UI : http://127.0.0.1:8787
-echo AI API  : http://<LAN-IP>:8788  (local: http://127.0.0.1:8788)
+echo http://127.0.0.1:8787
 echo Press Ctrl+C to stop.
-echo.
-start "" cmd /c "timeout /t 2 >nul & start http://127.0.0.1:8787"
+start "" cmd /c "timeout /t 3 >nul & start http://127.0.0.1:8787"
 "%PY%" run.py
 pause

@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """知识图谱：前置依赖 DAG 上的路径与拓扑计算。"""
+
 from __future__ import annotations
 
 import sqlite3
-from collections import defaultdict
+from collections import defaultdict, deque
 
 from .db import all_kps
 
@@ -14,7 +15,11 @@ class KnowledgeGraph:
         self.parents: dict[str, list[tuple[str, float]]] = defaultdict(list)
         self.children: dict[str, list[tuple[str, float]]] = defaultdict(list)
         for src, dst, w in edges:
-            if src in self.nodes and dst in self.nodes:
+            if (
+                src in self.nodes
+                and dst in self.nodes
+                and self.nodes[src]["subject"] == self.nodes[dst]["subject"]
+            ):
                 self.parents[dst].append((src, float(w)))
                 self.children[src].append((dst, float(w)))
         self._topo: list[str] | None = None
@@ -23,7 +28,9 @@ class KnowledgeGraph:
     @classmethod
     def load(cls, conn: sqlite3.Connection) -> "KnowledgeGraph":
         nodes = all_kps(conn)
-        edges = [(r["src"], r["dst"], r["weight"]) for r in conn.execute("SELECT src,dst,weight FROM kp_edges")]
+        edges = [
+            (r["src"], r["dst"], r["weight"]) for r in conn.execute("SELECT src,dst,weight FROM kp_edges")
+        ]
         return cls(nodes, edges)
 
     # ---------------------------------------------------------- 基础
@@ -41,10 +48,10 @@ class KnowledgeGraph:
         if self._topo is not None:
             return self._topo
         indeg = {nid: len(self.parents.get(nid, [])) for nid in self.nodes}
-        queue = [nid for nid, d in indeg.items() if d == 0]
+        queue = deque(nid for nid, d in indeg.items() if d == 0)
         order: list[str] = []
         while queue:
-            cur = queue.pop(0)
+            cur = queue.popleft()
             order.append(cur)
             for child, _ in self.children.get(cur, []):
                 indeg[child] -= 1
@@ -79,8 +86,7 @@ class KnowledgeGraph:
                 new_path = path + [parent]
                 prev = results.get(parent)
                 if prev is None or new_weight > prev["weight"] + 1e-12:
-                    results[parent] = {"weight": new_weight, "path": new_path,
-                                       "depth": depth + 1}
+                    results[parent] = {"weight": new_weight, "path": new_path, "depth": depth + 1}
                     stack.append((parent, new_path, new_weight, depth + 1))
         return results
 

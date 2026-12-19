@@ -598,3 +598,10 @@ body::before{display:none}
 .chip{background:rgba(143,180,217,.08);border-color:rgba(143,180,217,.22);color:#b9d3e8}
 .ri-reasons span{background:rgba(185,155,107,.07);color:#d8c3a0;border-color:rgba(185,155,107,.22)}
 
+
+#signIn {background:var(--card);color:var(--txt);border:1px solid var(--line-strong);width:min(410px,90vw);border-radius:16px;padding:32px;margin:auto}
+#signIn::backdrop {background:var(--bg)}
+#signIn h2{margin:0 0 18px;font-size:24px}
+#signIn .btn{justify-content:center}
+.formula-toggle,.trace-evidence{display:block;font-size:13px;color:var(--txt-2);line-height:1.85;margin:12px 0}
+.trace-evidence summary{cursor:pointer;color:var(--cyan)}

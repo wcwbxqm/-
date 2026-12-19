@@ -6,6 +6,7 @@
 2. 先补前置、再练本题，难度贴近当前掌握度；
 3. 完成状态由当天复习日志实时计算，支持进度展示与重新规划。
 """
+
 from __future__ import annotations
 
 import json
@@ -15,6 +16,7 @@ from datetime import datetime
 
 from .db import USER_ID, get_preferences, mastery_map, now_str
 from .kg import KnowledgeGraph
+from .quality import check_answer
 from .question_gen import generate_question
 from .scheduler import due_items
 
@@ -22,10 +24,9 @@ MAX_QUESTIONS = 8
 MAX_KPS = 6
 
 
-def _rows(conn: sqlite3.Connection, kp_id: str, subject: str = "",
-          allow_seed: bool = True) -> list[dict]:
+def _rows(conn: sqlite3.Connection, kp_id: str, subject: str = "", allow_seed: bool = True) -> list[dict]:
     rows = []
-    sql = "SELECT id,stem,formulas,answer,difficulty,error_type,kp_primary,subject "
+    sql = "SELECT id,stem,formulas,answer,difficulty,error_type,kp_primary,subject,source,question_type "
     sql += "FROM questions WHERE kp_primary=?"
     args: list = [kp_id]
     if subject:
@@ -33,7 +34,7 @@ def _rows(conn: sqlite3.Connection, kp_id: str, subject: str = "",
         args.append(subject)
     if not allow_seed:
         sql += " AND source != 'seed'"
-    sql += " ORDER BY difficulty"
+    sql += " AND TRIM(answer)!='' ORDER BY (source='user' AND question_type='错题') DESC,difficulty LIMIT 120"
     for r in conn.execute(sql, args):
         d = dict(r)
         try:
@@ -44,8 +45,9 @@ def _rows(conn: sqlite3.Connection, kp_id: str, subject: str = "",
     return rows
 
 
-def _questions_for(conn: sqlite3.Connection, kg: KnowledgeGraph, kp_id: str,
-                   subject: str = "", allow_seed: bool = True) -> list[dict]:
+def _questions_for(
+    conn: sqlite3.Connection, kg: KnowledgeGraph, kp_id: str, subject: str = "", allow_seed: bool = True
+) -> list[dict]:
     """优先使用已有题库；题库没有对应题时再由知识点生成。"""
     rows = _rows(conn, kp_id, subject, allow_seed)
     if rows:
@@ -61,20 +63,18 @@ def _questions_for(conn: sqlite3.Connection, kg: KnowledgeGraph, kp_id: str,
     return []
 
 
-def _pick(candidates: list[dict], mastery: float, used: set[str],
-          reviewed: set[str], focus: str = "均衡") -> dict | None:
-    pool = [q for q in candidates if q["id"] not in used]
+def _pick(
+    candidates: list[dict], mastery: float, used: set[str], reviewed: set[str], focus="均衡"
+) -> dict | None:
+    pool = [q for q in candidates if q["id"] not in used and q["id"] not in reviewed]
     if not pool:
         return None
     target = 0.35 if mastery < 0.4 else (0.62 if mastery < 0.6 else 0.72)
-    if focus == "基础巩固":
-        target -= 0.08
-    elif focus in ("提高", "考试冲刺"):
-        target += 0.08
-    target = max(0.2, min(0.85, target))
+
+    target = {"基础巩固": 0.3, "提高": 0.8, "考试冲刺": 0.65}.get(focus, target)
 
     def key(q: dict):
-        done = 0 if q["id"] in reviewed else 1
+        done = 0 if q["source"] == "user" and q["question_type"] == "错题" else 1
         diff = abs(float(q.get("difficulty") or 0.5) - target)
         return (done, diff, float(q.get("difficulty") or 0.5))
 
@@ -94,8 +94,7 @@ def _reason(mastery: float, retrievability: float, errors: int) -> str:
     return "保持手感，限时完成"
 
 
-def _generated_task(kp_id: str, item: dict, kg: KnowledgeGraph,
-                    conn: sqlite3.Connection, today: str) -> dict:
+def _generated_task(kp_id: str, item: dict, kg: KnowledgeGraph, conn: sqlite3.Connection, today: str) -> dict:
     node = kg.node(kp_id)
     q = generate_question(conn, kg, kp_id)
     return {
@@ -111,10 +110,11 @@ def _generated_task(kp_id: str, item: dict, kg: KnowledgeGraph,
         "difficulty": round(float(q.get("difficulty", 0.5)), 2),
         "error_type": q.get("error_type", ""),
         "kind": "生成题",
-        "reason": "题库暂无该知识点题目，按知识图谱生成",
+        "reason": "题库暂无该知识点题目，按本节内容补充",
         "reference_url": q.get("reference_url", ""),
         "reference_title": q.get("reference_title", ""),
         "source": q.get("source", ""),
+        "verification": q.get("verification", "教材定义"),
         "minutes": 5,
         "mastery": round(float(item.get("mastery", 0.5)), 3),
         "retrievability": round(float(item.get("retrievability", 0.5)), 3),
@@ -122,8 +122,9 @@ def _generated_task(kp_id: str, item: dict, kg: KnowledgeGraph,
     }
 
 
-def _task_from(q: dict, kg: KnowledgeGraph, m_map: dict, kind: str,
-               reason: str, retrievability: float = 0.5) -> dict:
+def _task_from(
+    q: dict, kg: KnowledgeGraph, m_map: dict, kind: str, reason: str, retrievability: float = 0.5
+) -> dict:
     qkp = q.get("kp_primary") or ""
     node = kg.node(qkp)
     if not reason:
@@ -140,6 +141,7 @@ def _task_from(q: dict, kg: KnowledgeGraph, m_map: dict, kind: str,
         "stem": q["stem"],
         "formulas": q.get("formulas") or [],
         "answer": q.get("answer") or "",
+        "verification": "样题参考" if q["source"] == "seed" else check_answer(q["stem"], q["answer"]),
         "difficulty": round(diff, 2),
         "error_type": q.get("error_type") or "",
         "kind": kind,
@@ -151,35 +153,65 @@ def _task_from(q: dict, kg: KnowledgeGraph, m_map: dict, kind: str,
     }
 
 
-def build_plan(conn: sqlite3.Connection, kg: KnowledgeGraph,
-               user_id: str = USER_ID, max_questions: int = MAX_QUESTIONS,
-               subject: str = "", variant: int = 0) -> dict:
+def build_plan(
+    conn: sqlite3.Connection,
+    kg: KnowledgeGraph,
+    user_id: str = USER_ID,
+    max_questions: int = MAX_QUESTIONS,
+    subject: str = "",
+    variant: int = 0,
+) -> dict:
     today = datetime.now().strftime("%Y-%m-%d")
-    focus = get_preferences(conn).get("focus", "均衡")
-    due = due_items(conn, kg, user_id, limit=MAX_KPS, subject=subject)
+    focus = get_preferences(conn)["focus"]
+    due = due_items(conn, kg, user_id, limit=max(MAX_KPS, max_questions * 2), subject=subject)
     items = due.get("items", [])
     if variant:
-        random.Random(variant).shuffle(items)
-    reviewed = {r["question_id"] for r in conn.execute(
-        "SELECT DISTINCT question_id FROM reviews WHERE user_id=? AND date(ts)=? "
-        "AND question_id IS NOT NULL", (user_id, today))}
+        rng = random.Random(variant)
+        items.sort(key=lambda x: -(x["priority"] + rng.random() * 0.06))
+    reviewed = {
+        r["question_id"]
+        for r in conn.execute(
+            "SELECT DISTINCT question_id FROM reviews WHERE user_id=? AND date(ts)=? "
+            "AND question_id IS NOT NULL",
+            (user_id, today),
+        )
+    }
     used: set[str] = set()
     used_kp: set[str] = set()
-    tasks: list[dict] = []
+    tasks = [
+        json.loads(r[0])
+        for r in conn.execute(
+            "SELECT payload FROM finished WHERE day=? AND (subject=? OR ?='') ORDER BY rowid",
+            (today, subject, subject),
+        )
+    ]
+    used.update(t["question_id"] for t in tasks)
     m_map = mastery_map(conn, user_id)
 
     def add(item: dict, source_kp: str, kind: str, reason: str) -> bool:
         if len(tasks) >= max_questions:
             return False
-        q = _pick(_questions_for(conn, kg, source_kp, subject, True), float(item["mastery"]), used, reviewed, focus)
+        q = _pick(
+            _questions_for(conn, kg, source_kp, subject, True), float(item["mastery"]), used, reviewed, focus
+        )
         if q:
             used.add(q["id"])
             tasks.append(_task_from(q, kg, m_map, kind, reason, item.get("retrievability", 0.5)))
             return True
+        if f"GEN:{source_kp}:{today}" in used | reviewed:
+            return False
         if source_kp in used_kp:
             return False
         used_kp.add(source_kp)
-        tasks.append(_generated_task(source_kp, item, kg, conn, today))
+        task = _generated_task(source_kp, item, kg, conn, today)
+        if (
+            not task["answer"]
+            or task["question_id"] in used | reviewed
+            or any(t["stem"] == task["stem"] for t in tasks)
+        ):
+            return False
+        used.add(task["question_id"])
+        tasks.append(task)
         return True
 
     # 第一轮：每个知识点（或它的前置）先来一题
@@ -190,11 +222,19 @@ def build_plan(conn: sqlite3.Connection, kg: KnowledgeGraph,
             gate = item["gated_by"][0]
             ok = add(item, gate["id"], "补漏", "")
             if not ok:
-                add(item, item["kp_id"], "巩固",
-                    _reason(item["mastery"], item["retrievability"], item["errors_14d"]))
+                add(
+                    item,
+                    item["kp_id"],
+                    "巩固",
+                    _reason(item["mastery"], item["retrievability"], item["errors_14d"]),
+                )
         else:
-            add(item, item["kp_id"], "巩固",
-                _reason(item["mastery"], item["retrievability"], item["errors_14d"]))
+            add(
+                item,
+                item["kp_id"],
+                "巩固",
+                _reason(item["mastery"], item["retrievability"], item["errors_14d"]),
+            )
 
     # 第二轮：给最靠前的知识点补第二题，凑满计划
     for item in items:
@@ -205,16 +245,23 @@ def build_plan(conn: sqlite3.Connection, kg: KnowledgeGraph,
     return {"date": today, "created_at": now_str(), "tasks": tasks}
 
 
-def get_plan(conn: sqlite3.Connection, kg: KnowledgeGraph, user_id: str = USER_ID,
-             refresh: bool = False, max_questions: int = MAX_QUESTIONS,
-             subject: str = "", variant: int = 0) -> dict:
+def get_plan(
+    conn: sqlite3.Connection,
+    kg: KnowledgeGraph,
+    user_id: str = USER_ID,
+    refresh: bool = False,
+    max_questions: int = MAX_QUESTIONS,
+    subject: str = "",
+    variant: int = 0,
+) -> dict:
     today = datetime.now().strftime("%Y-%m-%d")
     cache_key = f"{today}|{subject}" if subject else today
     if refresh:
         conn.execute("DELETE FROM plans WHERE user_id=? AND date=?", (user_id, cache_key))
         conn.commit()
-    row = conn.execute("SELECT payload FROM plans WHERE user_id=? AND date=?",
-                       (user_id, cache_key)).fetchone()
+    row = conn.execute(
+        "SELECT payload FROM plans WHERE user_id=? AND date=?", (user_id, cache_key)
+    ).fetchone()
     if row:
         payload = json.loads(row["payload"])
     else:
@@ -223,14 +270,22 @@ def get_plan(conn: sqlite3.Connection, kg: KnowledgeGraph, user_id: str = USER_I
         payload = build_plan(conn, kg, user_id, max_questions, subject, variant)
         conn.execute(
             "INSERT OR REPLACE INTO plans(user_id,date,payload,created_at) VALUES(?,?,?,?)",
-            (user_id, cache_key, json.dumps(payload, ensure_ascii=False), now_str()))
+            (user_id, cache_key, json.dumps(payload, ensure_ascii=False), now_str()),
+        )
         conn.commit()
 
-    done_ids = {r["question_id"] for r in conn.execute(
-        "SELECT DISTINCT question_id FROM reviews WHERE user_id=? AND date(ts)=? "
-        "AND question_id IS NOT NULL", (user_id, today))}
+    done_ids = {
+        r["question_id"]
+        for r in conn.execute(
+            "SELECT DISTINCT question_id FROM reviews WHERE user_id=? AND date(ts)=? "
+            "AND question_id IS NOT NULL",
+            (user_id, today),
+        )
+    }
     tasks = payload.get("tasks", [])
+    current = mastery_map(conn, user_id)
     for t in tasks:
+        t["mastery"] = round(current.get(t["kp_id"], {}).get("p_mastery", 0.5), 3)
         t["done"] = t["question_id"] in done_ids
     total = len(tasks)
     done = sum(1 for t in tasks if t["done"])
@@ -250,5 +305,3 @@ def get_plan(conn: sqlite3.Connection, kg: KnowledgeGraph, user_id: str = USER_I
         "tasks": tasks,
         "generated_at": payload.get("created_at", ""),
     }
-
-

@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
 """周诊断报告：薄弱知识点、错因分布、溯源链与行动清单。"""
+
 from __future__ import annotations
 
 import sqlite3
 from datetime import datetime, timedelta
 
 from . import trace as trace_mod
-from .config import REVIEW_TARGET
-from .db import USER_ID, mastery_map, now_str
+from .db import USER_ID, get_preferences, mastery_map, now_str
 from .kg import KnowledgeGraph
 from .scheduler import due_items, readiness
 
@@ -15,36 +15,50 @@ from .scheduler import due_items, readiness
 def _week_range(days: int = 7) -> tuple[str, str, str]:
     now = datetime.now()
     start = now - timedelta(days=days - 1)
-    return (start.strftime("%Y-%m-%d 00:00:00"), now.strftime("%Y-%m-%d 23:59:59"),
-            f"{start.strftime('%m.%d')} - {now.strftime('%m.%d')}")
+    return (
+        start.strftime("%Y-%m-%d 00:00:00"),
+        now.strftime("%Y-%m-%d 23:59:59"),
+        f"{start.strftime('%m.%d')} - {now.strftime('%m.%d')}",
+    )
 
 
 def weekly(conn: sqlite3.Connection, kg: KnowledgeGraph, user_id: str = USER_ID) -> dict:
     start, end, label = _week_range(7)
-    now = datetime.now()
-
-    q_rows = list(conn.execute(
-        "SELECT * FROM questions WHERE datetime(created_at) BETWEEN datetime(?) AND datetime(?) "
-        "ORDER BY datetime(created_at) DESC", (start, end)))
-    total_q = conn.execute("SELECT COUNT(*) AS n FROM questions").fetchone()["n"]
+    prefs = get_preferences(conn)
+    filters = "question_type='错题' AND source='user' AND created_at BETWEEN ? AND ?"
+    count = conn.execute("SELECT COUNT(*) FROM questions WHERE " + filters, (start, end)).fetchone()[0]
+    q_rows = list(
+        conn.execute(
+            "SELECT id,stem,kp_primary,error_type,created_at FROM questions WHERE "
+            + filters
+            + " ORDER BY created_at DESC LIMIT 8",
+            (start, end),
+        )
+    )
+    total_q = conn.execute("SELECT COUNT(*) AS n FROM questions WHERE question_type='错题'").fetchone()["n"]
 
     rv = conn.execute(
         "SELECT COUNT(*) AS n, SUM(correct) AS ok, AVG(r_before) AS r FROM reviews "
         "WHERE user_id=? AND datetime(ts) BETWEEN datetime(?) AND datetime(?)",
-        (user_id, start, end)).fetchone()
+        (user_id, start, end),
+    ).fetchone()
     reviews_done = int(rv["n"] or 0)
     accuracy = (float(rv["ok"] or 0) / reviews_done) if reviews_done else 0.0
     avg_r = float(rv["r"] or 0.0)
 
     # 错因分布
     type_rows = conn.execute(
-        "SELECT error_type, COUNT(*) AS n FROM questions GROUP BY error_type ORDER BY n DESC").fetchall()
-    type_dist = [{"type": r["error_type"], "count": r["n"],
-                  "ratio": round(r["n"] / max(total_q, 1), 3)} for r in type_rows]
+        "SELECT error_type, COUNT(*) AS n FROM questions WHERE question_type='错题' GROUP BY error_type ORDER BY n DESC"
+    ).fetchall()
+    type_dist = [
+        {"type": r["error_type"], "count": r["n"], "ratio": round(r["n"] / max(total_q, 1), 3)}
+        for r in type_rows
+    ]
 
     # 知识点错误分布（全部错题）
     kp_rows = conn.execute(
-        "SELECT kp_primary, COUNT(*) AS n FROM questions GROUP BY kp_primary ORDER BY n DESC").fetchall()
+        "SELECT kp_primary, COUNT(*) AS n FROM questions WHERE question_type='错题' GROUP BY kp_primary ORDER BY n DESC"
+    ).fetchall()
 
     m_map = mastery_map(conn, user_id)
     weak = []
@@ -55,13 +69,18 @@ def weekly(conn: sqlite3.Connection, kg: KnowledgeGraph, user_id: str = USER_ID)
         m = m_map.get(kp_id, {})
         p = float(m.get("p_mastery", 0.5))
         node = kg.node(kp_id)
-        weak.append({
-            "id": kp_id, "name": node["name"], "subject": node["subject"],
-            "chapter": node["chapter"], "mastery": round(p, 3),
-            "error_count": r["n"],
-            "stability": round(float(m.get("stability", 1.0)), 1),
-            "priority": round((1 - p) * (1 + 0.25 * r["n"]), 3),
-        })
+        weak.append(
+            {
+                "id": kp_id,
+                "name": node["name"],
+                "subject": node["subject"],
+                "chapter": node["chapter"],
+                "mastery": round(p, 3),
+                "error_count": r["n"],
+                "stability": round(float(m.get("stability", 1.0)), 1),
+                "priority": round((1 - p) * (1 + 0.25 * r["n"]), 3),
+            }
+        )
     weak.sort(key=lambda x: -x["priority"])
     weak = weak[:8]
     for w in weak:
@@ -70,23 +89,28 @@ def weekly(conn: sqlite3.Connection, kg: KnowledgeGraph, user_id: str = USER_ID)
     # 溯源链（前 3 个薄弱点）
     traces = []
     for w in weak[:3]:
-        t = trace_mod.infer(conn, kg, [w["id"]], error_type=_dominant_type(conn, w["id"]),
-                            user_id=user_id, save=False)
+        t = trace_mod.infer(
+            conn, kg, [w["id"]], error_type=_dominant_type(conn, w["id"]), user_id=user_id, save=False
+        )
         if "error" not in t:
             traces.append(t)
 
     due = due_items(conn, kg, user_id, limit=5)
     plan = []
     for item in due["items"]:
-        plan.append({
-            "kp_id": item["kp_id"], "name": item["name"],
-            "reason": item["reason"], "action": item["action"],
-            "priority": item["priority"], "minutes": 8 if item["mastery"] < 0.5 else 6,
-        })
+        plan.append(
+            {
+                "kp_id": item["kp_id"],
+                "name": item["name"],
+                "reason": item["reason"],
+                "action": item["action"],
+                "priority": item["priority"],
+                "minutes": 8 if item["mastery"] < 0.5 else 6,
+            }
+        )
 
     trend = _trend(conn, user_id, days=14)
-    mastery_avg = (sum(float(m.get("p_mastery", 0.5)) for m in m_map.values()) / len(m_map)
-                   if m_map else 0.0)
+    mastery_avg = sum(float(m.get("p_mastery", 0.5)) for m in m_map.values()) / len(m_map) if m_map else 0.0
 
     diagnosis = _diagnose(weak, type_dist, traces, accuracy)
     hours = sum(p["minutes"] for p in plan) / 60.0
@@ -97,23 +121,30 @@ def weekly(conn: sqlite3.Connection, kg: KnowledgeGraph, user_id: str = USER_ID)
         "period": {"start": start[:10], "end": end[:10]},
         "summary": {
             "total_questions": int(total_q),
-            "new_questions": len(q_rows),
+            "new_questions": count,
             "reviews_done": reviews_done,
             "accuracy": round(accuracy, 3),
             "avg_retrievability": round(avg_r, 3),
-            "target_retention": REVIEW_TARGET,
+            "target_retention": prefs["retention"],
+            "gate": prefs["gate"],
             "mastery_avg": round(mastery_avg, 3),
-            "weak_count": sum(1 for m in m_map.values() if float(m.get("p_mastery", 0.5)) < 0.6),
+            "weak_count": sum(1 for m in m_map.values() if float(m.get("p_mastery", 0.5)) < prefs["gate"]),
             "planned_minutes": round(hours * 60),
         },
         "type_distribution": type_dist,
         "weak_points": weak,
         "traces": traces,
-        "error_questions": [{
-            "id": r["id"], "stem": r["stem"][:90], "kp_primary": r["kp_primary"],
-            "kp_name": kg.name(r["kp_primary"]), "error_type": r["error_type"],
-            "created_at": r["created_at"],
-        } for r in q_rows[:8]],
+        "error_questions": [
+            {
+                "id": r["id"],
+                "stem": r["stem"][:90],
+                "kp_primary": r["kp_primary"],
+                "kp_name": kg.name(r["kp_primary"]),
+                "error_type": r["error_type"],
+                "created_at": r["created_at"],
+            }
+            for r in q_rows[:8]
+        ],
         "trend": trend,
         "plan": plan,
         "diagnosis": diagnosis,
@@ -122,8 +153,10 @@ def weekly(conn: sqlite3.Connection, kg: KnowledgeGraph, user_id: str = USER_ID)
 
 def _dominant_type(conn: sqlite3.Connection, kp_id: str) -> str:
     row = conn.execute(
-        "SELECT error_type, COUNT(*) AS n FROM questions WHERE kp_primary=? "
-        "GROUP BY error_type ORDER BY n DESC LIMIT 1", (kp_id,)).fetchone()
+        "SELECT error_type, COUNT(*) AS n FROM questions WHERE question_type='错题' AND kp_primary=? "
+        "GROUP BY error_type ORDER BY n DESC LIMIT 1",
+        (kp_id,),
+    ).fetchone()
     return row["error_type"] if row else "程序性错误"
 
 
@@ -134,15 +167,18 @@ def _trend(conn: sqlite3.Connection, user_id: str, days: int = 14) -> list[dict]
         day = today - timedelta(days=i)
         ds = day.strftime("%Y-%m-%d")
         row = conn.execute(
-            "SELECT COUNT(*) AS n, SUM(correct) AS ok FROM reviews "
-            "WHERE user_id=? AND date(ts)=?", (user_id, ds)).fetchone()
+            "SELECT COUNT(*) AS n, SUM(correct) AS ok FROM reviews WHERE user_id=? AND date(ts)=?",
+            (user_id, ds),
+        ).fetchone()
         n = int(row["n"] or 0)
-        out.append({
-            "date": ds,
-            "label": ds[5:],
-            "reviews": n,
-            "accuracy": round(float(row["ok"] or 0) / n, 3) if n else None,
-        })
+        out.append(
+            {
+                "date": ds,
+                "label": ds[5:],
+                "reviews": n,
+                "accuracy": round(float(row["ok"] or 0) / n, 3) if n else None,
+            }
+        )
     return out
 
 
@@ -156,14 +192,16 @@ def _diagnose(weak: list[dict], types: list[dict], traces: list[dict], accuracy:
     if traces:
         t = traces[0]
         if t["root_cause"] != t["target_kp"]:
-            parts.append(f"溯源显示根因更可能在「{t['root_name']}」（置信度 {t['confidence']:.0%}），"
-                         f"而不是就题论题地重复刷「{t['target_name']}」。")
+            parts.append(
+                f"先修候选中排名最高的是「{t['root_name']}」（排序权重 {t['confidence']:.0%}），"
+                f"先核对该环节，再复习「{t['target_name']}」。"
+            )
         else:
-            parts.append(f"溯源显示根因即「{t['root_name']}」本身，建议做概念精讲 + 变式训练。")
+            parts.append(f"首要复查点是「{t['root_name']}」。")
     if types:
         parts.append(f"错因结构上以「{types[0]['type']}」为主（占 {types[0]['ratio']:.0%}）。")
     if accuracy:
-        parts.append(f"本周复习正确率 {accuracy:.0%}；建议把每日复习控制在 20 分钟内，优先处理前置未达标项。")
+        parts.append(f"本周自评通过率 {accuracy:.0%}。")
     return "".join(parts)
 
 
@@ -181,7 +219,7 @@ def to_markdown(report: dict) -> str:
         f"| 错题总数 | {s['total_questions']} |",
         f"| 本周新增错题 | {s['new_questions']} |",
         f"| 完成复习 | {s['reviews_done']} 次 |",
-        f"| 复习正确率 | {s['accuracy']:.0%} |",
+        f"| 自评通过率 | {s['accuracy']:.0%} |",
         f"| 平均掌握度 | {s['mastery_avg']:.0%} |",
         f"| 薄弱知识点 | {s['weak_count']} 个 |",
         f"| 建议用时 | {s['planned_minutes']} 分钟 |",
@@ -201,7 +239,7 @@ def to_markdown(report: dict) -> str:
     lines += ["", "## 四、可解释溯源链", ""]
     for t in report["traces"]:
         chain = " → ".join(c["name"] for c in t["chain"])
-        lines.append(f"### {t['target_name']}（置信度 {t['confidence']:.0%}）")
+        lines.append(f"### {t['target_name']}（排序权重 {t['confidence']:.0%}）")
         lines.append("")
         lines.append(f"- 溯源链：{chain}")
         lines.append(f"- 根因：**{t['root_name']}**（掌握度 {t['mastery']:.0%}）")

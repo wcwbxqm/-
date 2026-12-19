@@ -4,6 +4,7 @@
 运行： python -m cuoti.bench
 输出： data/results.json
 """
+
 from __future__ import annotations
 
 import json
@@ -14,18 +15,17 @@ from pathlib import Path
 
 from .core import trace as trace_mod
 from .core.config import DATA_DIR
-from .core.db import interval_for, mastery_map
+from .core.db import interval_for
 from .core.kg import KnowledgeGraph
 from .core.retrieve import HybridIndex
-from .core.scheduler import bkt_update, due_items, fsrs_retrievability, fsrs_update
+from .core.scheduler import bkt_update, fsrs_retrievability, fsrs_update
 
 FIXED_INTERVALS = [1, 2, 4, 7, 15, 30, 60, 120]
 ERROR_TYPES = ["概念性错误", "程序性错误", "计算性错误", "审题错误", "策略性错误"]
 
 
 # ---------------------------------------------------------------- 1. 溯源
-def bench_trace(conn: sqlite3.Connection, kg: KnowledgeGraph, samples: int = 80,
-                seed: int = 42) -> dict:
+def bench_trace(conn: sqlite3.Connection, kg: KnowledgeGraph, samples: int = 80, seed: int = 42) -> dict:
     rng = random.Random(seed)
     eligible = []
     for kp in kg.nodes:
@@ -57,8 +57,9 @@ def bench_trace(conn: sqlite3.Connection, kg: KnowledgeGraph, samples: int = 80,
             if a != true_root and rng.random() < 0.2:
                 defects[a] = rng.uniform(0.55, 0.78)  # 干扰项
 
-        gt_scores = {a: (defects[a] ** 0.8) * (anc[a]["weight"] ** 0.8) * (0.9 ** anc[a]["depth"])
-                     for a in anc}
+        gt_scores = {
+            a: (defects[a] ** 0.8) * (anc[a]["weight"] ** 0.8) * (0.9 ** anc[a]["depth"]) for a in anc
+        }
         target_mastery = round(rng.uniform(0.58, 0.72), 3)
         override = {nid: round(1.0 - rng.uniform(0.05, 0.2), 3) for nid in kg.nodes}
         for a, d in defects.items():
@@ -68,8 +69,7 @@ def bench_trace(conn: sqlite3.Connection, kg: KnowledgeGraph, samples: int = 80,
         gt = max(gt_scores, key=lambda k: gt_scores[k])
 
         etype = rng.choice(ERROR_TYPES)
-        result = trace_mod.infer(conn, kg, [target], error_type=etype,
-                                 mastery_override=override, save=False)
+        result = trace_mod.infer(conn, kg, [target], error_type=etype, mastery_override=override, save=False)
         if "error" in result:
             continue
         n += 1
@@ -111,11 +111,15 @@ def bench_trace(conn: sqlite3.Connection, kg: KnowledgeGraph, samples: int = 80,
             min_hits += 1
 
         if len(details) < 6:
-            details.append({
-                "target": kg.name(target), "true_root": kg.name(gt),
-                "predicted": result["root_name"], "confidence": result["confidence"],
-                "hit": result["root_cause"] == gt,
-            })
+            details.append(
+                {
+                    "target": kg.name(target),
+                    "true_root": kg.name(gt),
+                    "predicted": result["root_name"],
+                    "confidence": result["confidence"],
+                    "hit": result["root_cause"] == gt,
+                }
+            )
 
     n = max(n, 1)
     return {
@@ -139,7 +143,7 @@ def bench_trace(conn: sqlite3.Connection, kg: KnowledgeGraph, samples: int = 80,
 
 # ---------------------------------------------------------------- 2. 检索
 def bench_retrieval(conn: sqlite3.Connection, index: HybridIndex) -> dict:
-    rows = list(conn.execute("SELECT id,subject,stem,kp_primary FROM questions"))
+    rows = list(conn.execute("SELECT id,subject,stem,kp_primary FROM questions WHERE source='seed'"))
     rec = {1: 0, 3: 0, 5: 0}
     rr = 0.0
     fails = []
@@ -155,12 +159,14 @@ def bench_retrieval(conn: sqlite3.Connection, index: HybridIndex) -> dict:
                 rec[k] += 1
         rr += 1.0 / rank if rank <= 5 else 0.0
         if rank > 1 and len(fails) < 6:
-            fails.append({
-                "question": r["stem"][:60],
-                "expected": r["kp_primary"],
-                "predicted": ids[:3],
-                "rank": rank if rank <= 5 else None,
-            })
+            fails.append(
+                {
+                    "question": r["stem"][:60],
+                    "expected": r["kp_primary"],
+                    "predicted": ids[:3],
+                    "rank": rank if rank <= 5 else None,
+                }
+            )
     n = max(len(rows), 1)
     return {
         "queries": len(rows),
@@ -182,8 +188,12 @@ def _simulate(kg: KnowledgeGraph, policy: str, days: int = 90, seed: int = 7) ->
     states = {}
     for kp in kps:
         states[kp] = {
-            "p": rng.uniform(0.45, 0.75), "S": rng.uniform(1.0, 4.0),
-            "D": rng.uniform(3.0, 7.0), "next": 0, "last": 0, "reps": 0,
+            "p": rng.uniform(0.45, 0.75),
+            "S": rng.uniform(1.0, 4.0),
+            "D": rng.uniform(3.0, 7.0),
+            "next": 0,
+            "last": 0,
+            "reps": 0,
         }
     reviews = 0
     gate_reviews = 0
@@ -217,8 +227,7 @@ def _simulate(kg: KnowledgeGraph, policy: str, days: int = 90, seed: int = 7) ->
             else:  # mastery-gated
                 eff = S * (0.55 + 0.45 * p)
                 interval = interval_for(eff)
-                gates = [par for par, _ in kg.direct_prereqs(kp)
-                         if states.get(par, {}).get("p", 0.7) < 0.60]
+                gates = [par for par, _ in kg.direct_prereqs(kp) if states.get(par, {}).get("p", 0.7) < 0.60]
                 if gates:
                     interval = min(interval, 2.0)
                     if policy == "dual":
@@ -227,10 +236,15 @@ def _simulate(kg: KnowledgeGraph, policy: str, days: int = 90, seed: int = 7) ->
                         if gst["next"] <= day:
                             g_r = fsrs_retrievability(day - gst["last"], gst["S"])
                             g_ok = rng.random() < (0.08 + 0.88 * g_r)
-                            g_S, g_D = fsrs_update(gst["S"], gst["D"],
-                                                   3 if g_ok else 1, g_r)
-                            gst.update(S=g_S, D=g_D, p=bkt_update(gst["p"], g_ok),
-                                       last=day, reps=gst["reps"] + 1, next=day + 1)
+                            g_S, g_D = fsrs_update(gst["S"], gst["D"], 3 if g_ok else 1, g_r)
+                            gst.update(
+                                S=g_S,
+                                D=g_D,
+                                p=bkt_update(gst["p"], g_ok),
+                                last=day,
+                                reps=gst["reps"] + 1,
+                                next=day + 1,
+                            )
                             reviews += 1
             st["next"] = day + max(1, int(round(interval)))
 
@@ -256,15 +270,21 @@ def bench_scheduling(kg: KnowledgeGraph, seeds: tuple[int, ...] = (7, 21, 42)) -
         runs = [_simulate(kg, policy, seed=s) for s in seeds]
         keys = runs[0].keys()
         out[policy] = {k: round(sum(r[k] for r in runs) / len(runs), 4) for k in keys}
-    labels = {"fixed": "固定间隔 1/2/4/7/15/30", "fsrs": "纯 FSRS-4.5",
-              "gated": "FSRS + 掌握度调制", "dual": "双通道 + 前置门控（本系统）"}
+    labels = {
+        "fixed": "固定间隔 1/2/4/7/15/30",
+        "fsrs": "纯 FSRS-4.5",
+        "gated": "FSRS + 掌握度调制",
+        "dual": "双通道 + 前置门控（本系统）",
+    }
     for k, v in out.items():
         v["label"] = labels[k]
     return {
-        "days": 90, "kp_count": 24, "seeds": list(seeds),
+        "days": 90,
+        "kp_count": 24,
+        "seeds": list(seeds),
         "policies": out,
         "note": "avg_retention_at_review 为复习时点的记忆保留率；"
-                "efficiency = 平均保留率 / 每知识点复习次数。",
+        "efficiency = 平均保留率 / 每知识点复习次数。",
     }
 
 
@@ -306,10 +326,3 @@ if __name__ == "__main__":  # pragma: no cover
     p = save(res)
     print(json.dumps(res, ensure_ascii=False, indent=2))
     print("saved:", p)
-
-
-
-
-
-
-

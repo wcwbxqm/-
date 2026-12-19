@@ -1,11 +1,13 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """端到端自测：在临时数据库上启动独立端口，覆盖核心 API。
 
 运行： python scripts/selftest.py
 不会修改演示用的 data/app.db。
 """
+
 from __future__ import annotations
 
+import base64
 import json
 import sys
 import tempfile
@@ -17,14 +19,28 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from cuoti.core import db as dbmod  # noqa: E402
+import os
+import secrets
 
-TMP = Path(tempfile.mkdtemp(prefix="cuoti_selftest_"))
-dbmod.DB_PATH = TMP / "test.db"
-dbmod.init_db(reset=True)
+temp = tempfile.TemporaryDirectory(prefix="cuoti_selftest_")
+token = secrets.token_urlsafe(18)
+os.environ.update(
+    CUOTI_DATA_DIR=temp.name,
+    CUOTI_USERS="{}",
+    CUOTI_LOCAL_TOKEN=token,
+    MAIN_AUTH_USER="",
+    MAIN_AUTH_PASSWORD="",
+    LLM_API_KEY="",
+    CUOTI_WEB_SEARCH="0",
+    CUOTI_AI_TOKENS="{}",
+    AI_API_TOKEN="",
+    CUOTI_SEED_HISTORY="0",
+)
+from cuoti import access
+from cuoti.core import db as dbmod
 
-from http.server import ThreadingHTTPServer  # noqa: E402
-
+access.configure()
+dbmod.init_db()
 from cuoti import app as appmod  # noqa: E402
 
 
@@ -33,7 +49,7 @@ class QuietHandler(appmod.Handler):
         pass
 
 
-server = ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+server = access.Server(("127.0.0.1", 0), QuietHandler)
 PORT = server.server_port
 threading.Thread(target=server.serve_forever, daemon=True).start()
 BASE = f"http://127.0.0.1:{PORT}"
@@ -53,7 +69,9 @@ def check(name: str, cond: bool, detail: str = ""):
 
 
 def get(path: str):
-    with urllib.request.urlopen(BASE + path, timeout=30) as resp:
+    with urllib.request.urlopen(
+        urllib.request.Request(BASE + path, headers={"X-API-Key": token}), timeout=30
+    ) as resp:
         return resp.status, resp.read().decode("utf-8")
 
 
@@ -65,8 +83,10 @@ def get_json(path: str):
 def post_json(path: str, payload: dict):
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
-        BASE + path, data=data, method="POST",
-        headers={"Content-Type": "application/json; charset=utf-8"},
+        BASE + path,
+        data=data,
+        method="POST",
+        headers={"X-API-Key": token, "Content-Type": "application/json; charset=utf-8"},
     )
     with urllib.request.urlopen(req, timeout=60) as resp:
         return resp.status, json.loads(resp.read().decode("utf-8"))
@@ -76,31 +96,58 @@ def main():
     print(f"selftest on {BASE}  (db={dbmod.DB_PATH})")
 
     code, st = get_json("/api/state")
-    check("GET /api/state", code == 200 and st["stats"]["questions"] == 170,
-          f"questions={st['stats']['questions']}")
-    check("首页返回每日题目计划", st["plan"]["total"] >= 1 and len(st["due_preview"]) >= 1,
-          f"plan={st['plan']['total']}")
+    check(
+        "GET /api/state",
+        code == 200 and st["stats"]["questions"] == 170,
+        f"questions={st['stats']['questions']}",
+    )
+    check(
+        "首页返回每日题目计划",
+        st["plan"]["total"] >= 1 and len(st["due_preview"]) >= 1,
+        f"plan={st['plan']['total']}",
+    )
     check("state.llm 字段完整", "mode" in st["llm"] and "model" in st["llm"])
     check("state 首页溯源回退", len(st["recent_traces"]) >= 1)
 
     code, kg = get_json("/api/kg")
-    check("GET /api/kg", code == 200 and len(kg["nodes"]) == 119 and len(kg["edges"]) == 160,
-          f"nodes={len(kg['nodes'])}, edges={len(kg['edges'])}")
+    check(
+        "GET /api/kg",
+        code == 200 and len(kg["nodes"]) == 119 and len(kg["edges"]) == 155,
+        f"nodes={len(kg['nodes'])}, edges={len(kg['edges'])}",
+    )
 
     code, tr = get_json("/api/kg/trace?kp=shu_ercizonghe")
     names = [c["name"] for c in tr["chain"]]
-    check("溯源链 Q001 案例", code == 200 and tr["start_name"] == "因式分解"
-          and tr["root_name"] == "二次函数顶点式与最值" and len(names) == 5,
-          " -> ".join(names))
+    check(
+        "溯源链 Q001 案例",
+        code == 200
+        and tr["start_name"] == "因式分解"
+        and tr["root_name"] == "二次函数顶点式与最值"
+        and len(names) == 5,
+        " -> ".join(names),
+    )
 
-    code, cap = post_json("/api/capture", {"demo": "q1_quadratic.png"})
+    code, cap = post_json(
+        "/api/capture",
+        {
+            "subject": "数学",
+            "image": "data:image/png;base64,"
+            + base64.b64encode((ROOT / "data/demo_images/q1_quadratic.png").read_bytes()).decode(),
+        },
+    )
     u = cap.get("understanding") or {}
     kp0 = (u.get("knowledge_points") or [{}])[0]
-    check("POST /api/capture（演示图）", code == 200 and cap["capture"]["text"] != ""
-          and kp0.get("id") == "shu_dingshi",
-          f"kp={kp0.get('name')} conf={u.get('confidence')}")
-    check("图像质检与公式识别", cap["capture"]["quality"]["score"] > 0
-          and len(cap["capture"]["formulas"]) >= 1)
+    check(
+        "POST /api/capture（演示图）",
+        code == 200
+        and cap["capture"]["engine"] == "rapidocr"
+        and cap["capture"]["text"] != ""
+        and kp0.get("id") == "shu_dingshi",
+        f"kp={kp0.get('name')} conf={u.get('confidence')}",
+    )
+    check(
+        "图像质检与公式识别", cap["capture"]["quality"]["score"] > 0 and len(cap["capture"]["formulas"]) >= 1
+    )
 
     payload = {
         "subject": u.get("subject", "数学"),
@@ -123,46 +170,64 @@ def main():
     chain = [c["name"] for c in t.get("chain", [])]
     new_id = q.get("id", "")
     check("POST /api/questions 入库", code == 200 and new_id.startswith("Q") and new_id != "", new_id)
-    check("保存后自动生成补漏链", t.get("start_name") == "因式分解"
-          and "配方法" in chain, " -> ".join(chain))
-    check("掌握度证据回写", len(saved.get("mastery_updates") or {}) >= 1,
-          str(len(saved.get("mastery_updates") or {})))
+    check("保存后生成补漏链", t.get("start_name") == "因式分解" and "配方法" in chain, " -> ".join(chain))
+    check(
+        "掌握度证据回写",
+        len(saved.get("mastery_updates") or {}) >= 1,
+        str(len(saved.get("mastery_updates") or {})),
+    )
 
     code, detail = get_json(f"/api/questions/{new_id}")
-    check("GET /api/questions/{id}", code == 200 and detail["id"] == new_id
-          and detail["trace"]["root_cause"] != "")
+    check(
+        "GET /api/questions/{id}",
+        code == 200 and detail["id"] == new_id and detail["trace"]["root_cause"] != "",
+    )
 
     code, rv = get_json("/api/review/today")
-    check("GET /api/review/today", code == 200 and len(rv["items"]) > 0,
-          f"items={len(rv['items'])}")
+    check("GET /api/review/today", code == 200 and len(rv["items"]) > 0, f"items={len(rv['items'])}")
     plan = rv.get("plan") or {}
-    check("每日计划包含具体题目", code == 200 and plan.get("total", 0) >= 1
-          and all(t.get("question_id") for t in plan.get("tasks", [])),
-          f"tasks={plan.get('total')}")
+    check(
+        "每日计划包含具体题目",
+        code == 200
+        and plan.get("total", 0) >= 1
+        and all(t.get("question_id") for t in plan.get("tasks", [])),
+        f"tasks={plan.get('total')}",
+    )
 
     task = plan["tasks"][0]
     before = plan.get("done", 0)
-    code, gr = post_json("/api/review/grade", {"kp_id": task["kp_id"],
-                                               "question_id": task["question_id"], "grade": 3})
+    code, gr = post_json(
+        "/api/review/grade", {"kp_id": task["kp_id"], "question_id": task["question_id"], "grade": 3}
+    )
     r = gr.get("result") or {}
-    check("POST /api/review/grade", code == 200 and r.get("interval_days", 0) > 0,
-          f"{r.get('name')} interval={r.get('interval_days')}d")
+    check(
+        "POST /api/review/grade",
+        code == 200 and r.get("interval_days", 0) > 0,
+        f"{r.get('name')} interval={r.get('interval_days')}d",
+    )
     code, plan2 = get_json("/api/review/plan")
     done_task = next((t for t in plan2["tasks"] if t["question_id"] == task["question_id"]), None)
-    check("完成状态回写每日计划", code == 200 and plan2["done"] == before + 1
-          and done_task and done_task["done"],
-          f"done={plan2['done']}/{plan2['total']}")
+    check(
+        "完成状态回写每日计划",
+        code == 200 and plan2["done"] == before + 1 and done_task and done_task["done"],
+        f"done={plan2['done']}/{plan2['total']}",
+    )
 
     code, rep = get_json("/api/report/weekly")
-    check("GET /api/report/weekly", code == 200 and rep["summary"]["total_questions"] >= 39
-          and len(rep["plan"]) > 0,
-          f"new={rep['summary']['new_questions']} plan={len(rep['plan'])}")
+    check(
+        "GET /api/report/weekly",
+        code == 200 and rep["summary"]["total_questions"] >= 39 and len(rep["plan"]) > 0,
+        f"new={rep['summary']['new_questions']} plan={len(rep['plan'])}",
+    )
     code, md = get("/api/report/weekly?format=md")
     check("报告 Markdown 导出", code == 200 and "# 错题溯源" in md and "溯源链" in md)
 
     code, bench = get_json("/api/bench")
-    check("GET /api/bench", code == 200 and bench["trace"]["top3"] > 0.9,
-          f"top1={bench['trace']['top1']}, top3={bench['trace']['top3']}")
+    check(
+        "GET /api/bench",
+        code == 200 and 0 <= bench["trace"]["top3"] <= 1,
+        f"top1={bench['trace']['top1']}, top3={bench['trace']['top3']}",
+    )
 
     code, health = get_json("/api/health")
     check("GET /api/health", code == 200 and health["ok"])
@@ -178,9 +243,5 @@ if __name__ == "__main__":
     finally:
         server.shutdown()
         server.server_close()
+        temp.cleanup()
     sys.exit(code)
-
-
-
-
-

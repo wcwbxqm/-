@@ -1,28 +1,36 @@
 # -*- coding: utf-8 -*-
-"""HTTP 服务：零依赖（标准库）API + 静态前端。"""
+"""HTTP 服务：本机API + 静态前端。"""
+
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import mimetypes
-import os
 import re
 import sys
-import threading
-import traceback
 import uuid
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import ai_api, bench as bench_mod
-from .core import importer, llm, ocr, report, webkb
-from .core.config import BASE_DIR, DATA_DIR, DB_PATH, DEMO_DIR, WEB_DIR, load_env
-from .core.db import (USER_ID, USER_NAME, days_between, get_conn, get_question,
-                      get_preferences, init_db, list_questions, mastery_map, now_str,
-                      record_review, retrievability, save_preferences)
+from . import access, ai_api
+from . import bench as bench_mod
+from .core import importer, llm, ocr, personal, quality, report, webkb
+from .core.config import DATA_DIR, DEMO_DIR, WEB_DIR
+from .core.db import (
+    USER_ID,
+    days_between,
+    get_conn,
+    get_preferences,
+    get_question,
+    init_db,
+    list_questions,
+    mastery_map,
+    now_str,
+    retrievability,
+    save_preferences,
+)
 from .core.embed import pack, vectorize
 from .core.kg import KnowledgeGraph
 from .core.plan import get_plan
@@ -31,48 +39,19 @@ from .core.scheduler import due_items, grade_review, readiness
 from .core.text import normalize, split_stem
 from .core.trace import apply_error_evidence, infer
 
-UPLOAD_DIR = DATA_DIR / "uploads"
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-
-_ctx_lock = threading.Lock()
-_ctx: dict = {"kg": None, "index": None}
+_ctx = {}
 
 
 def get_ctx(conn):
-    with _ctx_lock:
-        if _ctx["kg"] is None:
-            _ctx["kg"] = KnowledgeGraph.load(conn)
-            _ctx["index"] = HybridIndex(conn, _ctx["kg"])
-        return _ctx["kg"], _ctx["index"]
+    uid = access.profile.get()
+    if uid not in _ctx:
+        kg = KnowledgeGraph.load(conn)
+        _ctx[uid] = (kg, HybridIndex(conn, kg))
+    return _ctx[uid]
 
 
-def invalidate() -> None:
-    with _ctx_lock:
-        idx = _ctx.get("index")
-        if idx is not None and getattr(idx, "conn", None) is not None:
-            try:
-                idx.conn.close()
-            except Exception:
-                pass
-        _ctx["kg"] = None
-        _ctx["index"] = None
-
-
-# ---------------------------------------------------------------- 业务组装
-PLAN_PER_SUBJECT = 4
-
-
-def _enrich_subject_async(subject: str) -> None:
-    try:
-        conn = get_conn()
-        try:
-            kg = KnowledgeGraph.load(conn)
-            webkb.enrich_subject(conn, kg, subject)
-        finally:
-            conn.close()
-        invalidate()
-    except Exception as e:
-        print(f"[kb enrich] {subject}: {e}")
+def invalidate():
+    _ctx.pop(access.profile.get(), None)
 
 
 def _subject_names(kg: KnowledgeGraph) -> list[str]:
@@ -82,9 +61,7 @@ def _subject_names(kg: KnowledgeGraph) -> list[str]:
 def _plans_by_subject(conn, kg: KnowledgeGraph, refresh: bool = False) -> dict:
     per = get_preferences(conn)["plan_per_subject"]
     return {
-        sub: get_plan(conn, kg, subject=sub, refresh=refresh,
-                      max_questions=per)
-        for sub in _subject_names(kg)
+        sub: get_plan(conn, kg, subject=sub, refresh=refresh, max_questions=per) for sub in _subject_names(kg)
     }
 
 
@@ -126,12 +103,16 @@ def _merge_plans(plans: dict) -> dict:
 def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
     m_map = mastery_map(conn)
     stats_row = conn.execute(
-        "SELECT COUNT(*) AS q, AVG(difficulty) AS d FROM questions").fetchone()
-    weak = [m for m in m_map.values() if float(m["p_mastery"]) < 0.6]
+        "SELECT COUNT(*) AS q, SUM(source='seed') AS samples, AVG(difficulty) AS d FROM questions"
+    ).fetchone()
+    par = personal.parameters(conn)
+    gate = par["gate"]
+    weak = [m for m in m_map.values() if float(m["p_mastery"]) < gate]
     week = conn.execute(
         "SELECT COUNT(*) AS n, SUM(correct) AS ok FROM reviews WHERE user_id=? "
-        "AND datetime(ts) >= datetime('now','-7 day')", (USER_ID,)).fetchone()
-    due = due_items(conn, kg, limit=12)
+        "AND ts >= datetime('now','localtime','start of day','-6 days')",
+        (USER_ID,),
+    ).fetchone()
     plans = _plans_by_subject(conn, kg)
     plan = _merge_plans(plans)
     recent = list_questions(conn, limit=5)
@@ -139,7 +120,8 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
         q["kp_name"] = kg.name(q["kp_primary"])
 
     type_rows = conn.execute(
-        "SELECT error_type, COUNT(*) AS n FROM questions GROUP BY error_type ORDER BY n DESC").fetchall()
+        "SELECT error_type, COUNT(*) AS n FROM questions WHERE question_type='错题' GROUP BY error_type ORDER BY n DESC"
+    ).fetchall()
     week_n = int(week["n"] or 0)
     # 平均保留率预测：优先使用已经复习过的知识点，按“上次复习至今 + 未来天数”计算；
     # 没有复习记录时，用初始记忆状态展示模型曲线，不把刚录入的知识说成已经复习过。
@@ -156,7 +138,7 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
             s_val = max(float(m.get("stability", 1.0)), 0.1)
             last = m.get("last_review")
             elapsed = max(0.0, days_between(last, current)) if last else 0.0
-            total_r += retrievability(elapsed + day, s_val)
+            total_r += retrievability(elapsed + day, s_val * par["scale"])
         curve.append({"day": day, "retention": round(total_r / len(curve_rows), 4)})
 
     today = datetime.now().strftime("%Y-%m-%d")
@@ -166,15 +148,21 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
         streak += 1
         d = d.fromordinal(d.toordinal() - 1)
 
-    q_count = {r["kp_primary"]: r["n"] for r in conn.execute(
-        "SELECT kp_primary, COUNT(*) AS n FROM questions GROUP BY kp_primary")}
+    q_count = {
+        r["kp_primary"]: r["n"]
+        for r in conn.execute("SELECT kp_primary, COUNT(*) AS n FROM questions GROUP BY kp_primary")
+    }
 
     return {
-        "user": {"id": USER_ID, "name": USER_NAME, "grade": "初三"},
+        "user": {"id": access.profile.get(), "name": access.profile.get(), "grade": "大学"},
         "llm": llm.status(),
+        "parameters": par,
+        "seed_mode": (conn.execute("SELECT v FROM settings WHERE k='seed_mode'").fetchone() or ["legacy"])[0],
         "today": today,
         "stats": {
+            "embedding_backend": index.vector_backend,
             "questions": int(stats_row["q"] or 0),
+            "sample_questions": int(stats_row["samples"] or 0),
             "kps": len(kg.nodes),
             "edges": sum(len(v) for v in kg.children.values()),
             "avg_mastery": round(sum(float(m["p_mastery"]) for m in m_map.values()) / max(len(m_map), 1), 3),
@@ -184,16 +172,41 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
             "week_accuracy": round(float(week["ok"] or 0) / week_n, 3) if week_n else 0.0,
             "streak": streak,
             "avg_difficulty": round(float(stats_row["d"] or 0.5), 3),
-            "embedding_backend": index.vector_backend,
         },
         "due_preview": plan["tasks"][:4],
         "subjects": _subject_names(kg),
         "preferences": get_preferences(conn),
-        "plan": {k: plan[k] for k in ("date", "total", "done", "remaining", "minutes",
-                                      "done_minutes", "kp_count", "progress", "generated_at", "by_subject")},
+        "plan": {
+            k: plan[k]
+            for k in (
+                "date",
+                "total",
+                "done",
+                "remaining",
+                "minutes",
+                "done_minutes",
+                "kp_count",
+                "progress",
+                "generated_at",
+                "by_subject",
+            )
+        },
         "plans": {
-            sub: {k: p[k] for k in ("date", "subject", "total", "done", "remaining",
-                                    "minutes", "done_minutes", "kp_count", "progress", "generated_at")}
+            sub: {
+                k: p[k]
+                for k in (
+                    "date",
+                    "subject",
+                    "total",
+                    "done",
+                    "remaining",
+                    "minutes",
+                    "done_minutes",
+                    "kp_count",
+                    "progress",
+                    "generated_at",
+                )
+            }
             for sub, p in plans.items()
         },
         "recent_questions": recent,
@@ -201,10 +214,13 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
         "retention_curve": curve,
         "retention_curve_basis": curve_basis,
         "weak_points": [
-            {"id": m["kp_id"], "name": kg.name(m["kp_id"]),
-             "mastery": round(float(m["p_mastery"]), 3),
-             "stability": round(float(m["stability"]), 1),
-             "question_count": int(q_count.get(m["kp_id"], 0))}
+            {
+                "id": m["kp_id"],
+                "name": kg.name(m["kp_id"]),
+                "mastery": round(float(m["p_mastery"]), 3),
+                "stability": round(float(m["stability"]), 1),
+                "question_count": int(q_count.get(m["kp_id"], 0)),
+            }
             for m in sorted(weak, key=lambda x: float(x["p_mastery"]))[:6]
         ],
         "recent_traces": _recent_traces(conn, kg, sorted(weak, key=lambda x: float(x["p_mastery"]))),
@@ -212,16 +228,26 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
 
 
 def _recent_traces(conn, kg: KnowledgeGraph, weak: list[dict] | None = None) -> list[dict]:
-    rows = list(conn.execute(
-        "SELECT question_id,target_kp,root_cause,confidence FROM traces "
-        "WHERE user_id=? ORDER BY id DESC LIMIT 3", (USER_ID,)))
+    rows = list(
+        conn.execute(
+            "SELECT question_id,target_kp,root_cause,confidence FROM traces "
+            "WHERE user_id=? ORDER BY id DESC LIMIT 3",
+            (USER_ID,),
+        )
+    )
     out = []
     for r in rows:
         if r["target_kp"]:
-            out.append({"question_id": r["question_id"], "target_kp": r["target_kp"],
-                        "target_name": kg.name(r["target_kp"]),
-                        "root_cause": r["root_cause"], "root_name": kg.name(r["root_cause"]),
-                        "confidence": round(float(r["confidence"]), 3)})
+            out.append(
+                {
+                    "question_id": r["question_id"],
+                    "target_kp": r["target_kp"],
+                    "target_name": kg.name(r["target_kp"]),
+                    "root_cause": r["root_cause"],
+                    "root_name": kg.name(r["root_cause"]),
+                    "confidence": round(float(r["confidence"]), 3),
+                }
+            )
     # 新库尚无历史溯源时，实时计算最薄弱知识点的溯源链用于首页展示。
     # 优先展示「根因在上游」的案例，更能说明溯源价值。
     if not out and weak:
@@ -235,9 +261,14 @@ def _recent_traces(conn, kg: KnowledgeGraph, weak: list[dict] | None = None) -> 
                 continue
             if "error" in t:
                 continue
-            item = {"question_id": None, "target_kp": t["target_kp"],
-                    "target_name": t["target_name"], "root_cause": t["root_cause"],
-                    "root_name": t["root_name"], "confidence": round(t["confidence"], 3)}
+            item = {
+                "question_id": None,
+                "target_kp": t["target_kp"],
+                "target_name": t["target_name"],
+                "root_cause": t["root_cause"],
+                "root_name": t["root_name"],
+                "confidence": round(t["confidence"], 3),
+            }
             fallback.append(item)
             if t["root_cause"] != t["target_kp"]:
                 out.append(item)
@@ -247,33 +278,48 @@ def _recent_traces(conn, kg: KnowledgeGraph, weak: list[dict] | None = None) -> 
 
 
 def build_graph(conn, kg: KnowledgeGraph) -> dict:
+    gate = get_preferences(conn)["gate"]
     m_map = mastery_map(conn)
-    q_count = {r["kp_primary"]: r["n"] for r in conn.execute(
-        "SELECT kp_primary, COUNT(*) AS n FROM questions GROUP BY kp_primary")}
+    q_count = {
+        r["kp_primary"]: r["n"]
+        for r in conn.execute("SELECT kp_primary, COUNT(*) AS n FROM questions GROUP BY kp_primary")
+    }
     nodes = []
     for nid, node in kg.nodes.items():
         m = m_map.get(nid, {})
         p = float(m.get("p_mastery", 0.5))
-        nodes.append({
-            "id": nid, "name": node["name"], "subject": node["subject"],
-            "stage": node["stage"], "chapter": node["chapter"],
-            "mastery": round(p, 3),
-            "stability": round(float(m.get("stability", 1.0)), 1),
-            "weak": p < 0.6,
-            "question_count": int(q_count.get(nid, 0)),
-            "prereq_count": len(kg.direct_prereqs(nid)),
-            "descendant_count": len(kg.descendants(nid, 2)),
-        })
+        nodes.append(
+            {
+                "id": nid,
+                "name": node["name"],
+                "subject": node["subject"],
+                "stage": node["stage"],
+                "chapter": node["chapter"],
+                "mastery": round(p, 3),
+                "stability": round(float(m.get("stability", 1.0)), 1),
+                "weak": p < gate,
+                "question_count": int(q_count.get(nid, 0)),
+                "prereq_count": len(kg.direct_prereqs(nid)),
+                "descendant_count": len(kg.descendants(nid, 2)),
+            }
+        )
     edges = []
     for src, children in kg.children.items():
         for dst, w in children:
-            edges.append({"source": src, "target": dst, "weight": w,
-                          "cross": kg.node(src)["subject"] != kg.node(dst)["subject"]})
+            edges.append(
+                {
+                    "source": src,
+                    "target": dst,
+                    "weight": w,
+                    "cross": kg.node(src)["subject"] != kg.node(dst)["subject"],
+                }
+            )
     return {"nodes": nodes, "edges": edges, "stats": kg.stats()}
 
 
-def build_question_detail(conn, kg: KnowledgeGraph, index: HybridIndex, qid: str,
-                          save_trace: bool = False) -> dict | None:
+def build_question_detail(
+    conn, kg: KnowledgeGraph, index: HybridIndex, qid: str, save_trace: bool = False
+) -> dict | None:
     q = get_question(conn, qid)
     if not q:
         return None
@@ -283,44 +329,53 @@ def build_question_detail(conn, kg: KnowledgeGraph, index: HybridIndex, qid: str
     q["kp_names"] = [kg.name(k) for k in tags]
     for k in tags:
         node = kg.node(k)
-        q.setdefault("kp_details", []).append({
-            "id": k, "name": node["name"], "subject": node["subject"],
-            "chapter": node["chapter"]})
-    t = infer(conn, kg, tags, error_type=q["error_type"], question_id=qid,
-              save=save_trace)
+        q.setdefault("kp_details", []).append(
+            {"id": k, "name": node["name"], "subject": node["subject"], "chapter": node["chapter"]}
+        )
+    t = infer(conn, kg, tags, error_type=q["error_type"], question_id=qid, save=save_trace)
     q["trace"] = t
-    q["reviews"] = [dict(r) for r in conn.execute(
-        "SELECT ts,grade,correct,interval_days FROM reviews WHERE kp_id=? "
-        "ORDER BY datetime(ts) DESC LIMIT 6", (q["kp_primary"],))]
-    q["similar"] = index.similar_kp_questions(q["kp_primary"], 4)
+    q["reviews"] = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT ts,grade,correct,interval_days FROM reviews WHERE kp_id=? "
+            "ORDER BY datetime(ts) DESC LIMIT 6",
+            (q["kp_primary"],),
+        )
+    ]
+    q["similar"] = index.search_questions(conn, q["stem"], 4, tags, q["subject"], exclude=qid)
+    q["answer_status"] = quality.check_answer(q["stem"], q["answer"])
     return q
 
 
 def _next_qid(conn) -> str:
-    row = conn.execute("SELECT id FROM questions ORDER BY id DESC LIMIT 1").fetchone()
-    if not row:
-        return "Q001"
-    m = re.search(r"(\d+)", row["id"])
-    n = int(m.group(1)) + 1 if m else 1
-    return f"Q{n:03d}"
+    last = conn.execute(
+        "SELECT MAX(CAST(substr(id,2) AS INTEGER)) FROM questions WHERE id LIKE 'Q%'"
+    ).fetchone()[0]
+    return f"Q{(last or 0) + 1:03d}"
 
 
-def _save_image(data_url: str) -> str | None:
-    if not data_url:
-        return None
-    raw = data_url.split(",", 1)[-1] if data_url.startswith("data:") else data_url
+def _save_image(data):
+    from io import BytesIO
+
+    from PIL import Image, ImageOps
+
     try:
-        data = base64.b64decode(raw)
+        if not data or len(data) > 12 * 1024**2:
+            raise ValueError()
+        with Image.open(BytesIO(data)) as im:
+            if im.width * im.height > 16000000:
+                raise ValueError()
+            image = ImageOps.exif_transpose(im).convert("RGB")
+            image.info.clear()
+            out = BytesIO()
+            image.save(out, "PNG")
     except Exception:
-        return None
-    if len(data) > 12 * 1024 * 1024:
-        return None
-    ext = "png"
-    if data[:3] == b"\xff\xd8\xff":
-        ext = "jpg"
-    name = f"{uuid.uuid4().hex[:12]}.{ext}"
-    (UPLOAD_DIR / name).write_bytes(data)
-    return f"/uploads/{name}"
+        return None, None
+    name = uuid.uuid4().hex + ".png"
+    folder = access.directory(DATA_DIR) / "uploads"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_bytes(out.getvalue())
+    return f"/uploads/{name}", out.getvalue()
 
 
 def _decode_data_url(data_url: str) -> bytes | None:
@@ -337,53 +392,23 @@ def _decode_data_url(data_url: str) -> bytes | None:
 class Handler(BaseHTTPRequestHandler):
     server_version = "CuotiTrace/1.0"
 
-    def log_message(self, fmt, *args):  # 精简日志
-        sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
-
-    def _origin_ok(self) -> bool:
-        """拒绝来自外部网页的跨站写请求；本机脚本/同源页面不受影响。"""
-        origin = (self.headers.get("Origin") or "").strip()
-        if not origin:
-            return True
-        allow = {o.strip() for o in os.environ.get(
-            "MAIN_ALLOWED_ORIGINS", "").split(",") if o.strip()}
-        if origin in allow:
-            return True
-        try:
-            host = urlparse(origin).hostname or ""
-        except Exception:
-            return False
-        return host in ("127.0.0.1", "localhost", "::1")
-
-    def _auth_ok(self) -> bool:
-        user = os.environ.get("MAIN_AUTH_USER", "")
-        password = os.environ.get("MAIN_AUTH_PASSWORD", "")
-        if not user and not password:
-            return True
-        raw = self.headers.get("Authorization", "")
-        if not raw.startswith("Basic "):
-            return False
-        try:
-            got = base64.b64decode(raw[6:]).decode("utf-8")
-        except Exception:
-            return False
-        return got == f"{user}:{password}"
-
-    def _require_auth(self) -> bool:
-        if self._auth_ok():
-            return True
-        self.send_response(401)
-        self.send_header("WWW-Authenticate", 'Basic realm="cuoti-trace"')
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
-        body = "需要登录".encode("utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-        return False
+    def log_message(self, fmt, *args):
+        # URL 的查询参数可能含题干。日志仅保留方法、路由与状态码。
+        if fmt.startswith('"%s"') and len(args) >= 2:
+            sys.stderr.write("%s %s %s\n" % (self.command, urlparse(self.path).path, args[1]))
+        elif fmt.startswith("处理失败"):
+            sys.stderr.write(fmt % args + "\n")
 
     # -------- 响应工具
     def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None):
         self.send_response(code)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        )
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
@@ -396,58 +421,60 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self._send(code, body, "application/json; charset=utf-8")
 
-    def text(self, body: str, code: int = 200, ctype: str = "text/plain; charset=utf-8",
-             extra: dict | None = None):
+    def text(
+        self, body: str, code: int = 200, ctype: str = "text/plain; charset=utf-8", extra: dict | None = None
+    ):
         self._send(code, body.encode("utf-8"), ctype, extra)
 
-    def read_json(self) -> dict:
-        length = int(self.headers.get("Content-Length") or 0)
-        if not length:
-            return {}
+    def route(self):
         try:
-            return json.loads(self.rfile.read(length).decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            return {}
-
-    # -------- 路由
-    def do_GET(self):
-        if not self._require_auth():
+            url = urlparse(self.path)
+            path = url.path
+            post = self.command == "POST"
+            if not access.local_origin(self):
+                return self.json({"error": "仅允许本机同源访问"}, 403)
+            if not post and path == "/api/health":
+                return self.json({"ok": True})
+            if not post and not path.startswith(("/api/", "/uploads/", "/demo/")):
+                return self.serve_static(path)
+            if post and path == "/api/login":
+                if not access.permit("login", 12):
+                    return self.json({"error": "请稍后再登录"}, 429)
+                return access.login(self, access.read_body(self, 2048).get("code"))
+            uid = access.identify(self)
+            if not uid:
+                return self.json({"error": "请登录"}, 401)
+            access.profile.set(uid)
+            if post and path == "/api/logout":
+                return access.logout(self)
+            body = {}
+            if post:
+                large = path in {"/api/capture", "/api/import"}
+                body = access.read_body(self, 28 * 1024**2 if large else 64000)
+                if large and not (0 < len(body.get("subject", "").strip()) <= 40):
+                    return self.json({"error": "请先选择科目"}, 400)
+            with access.account_lock():
+                if post:
+                    return self.handle_api_post(path, body)
+                if path.startswith("/uploads/"):
+                    return self.serve_file(access.directory(DATA_DIR) / "uploads" / Path(path).name)
+                if path.startswith("/demo/"):
+                    return self.serve_file(DEMO_DIR / Path(path).name)
+                return self.handle_api_get(path, parse_qs(url.query))
+        except (ValueError, TypeError, OverflowError, AttributeError, KeyError):
+            return self.json({"error": "请检查科目、内容长度与参数范围"}, 400)
+        except (ConnectionError, TimeoutError):
             return
-        parsed = urlparse(self.path)
-        path = parsed.path
-        qs = parse_qs(parsed.query)
-        try:
-            if path.startswith("/api/"):
-                return self.handle_api_get(path, qs)
-            if path.startswith("/uploads/"):
-                return self.serve_file(UPLOAD_DIR / Path(path).name)
-            if path.startswith("/demo/"):
-                return self.serve_file(DEMO_DIR / Path(path).name)
-            return self.serve_static(path)
-        except Exception as e:  # noqa: BLE001
-            traceback.print_exc()
-            self.json({"error": str(e)}, 500)
+        except Exception as exc:
+            self.log_message("处理失败 %s", type(exc).__name__)
+            return self.json({"error": "请求处理失败，请检查服务与文件格式"}, 500)
 
-    def do_POST(self):
-        if not self._require_auth():
-            return
-        parsed = urlparse(self.path)
-        path = parsed.path
-        if not self._origin_ok():
-            return self.json({"error": "origin not allowed"}, 403)
-        try:
-            if path.startswith("/api/"):
-                return self.handle_api_post(path, self.read_json())
-            self.json({"error": "not found"}, 404)
-        except Exception as e:  # noqa: BLE001
-            traceback.print_exc()
-            self.json({"error": str(e)}, 500)
+    do_GET = do_POST = route
 
-    # -------- 静态
     def serve_static(self, path: str):
         rel = "index.html" if path in ("/", "") else path.lstrip("/")
         target = (WEB_DIR / rel).resolve()
-        if not str(target).startswith(str(WEB_DIR.resolve())) or not target.is_file():
+        if not target.is_relative_to(WEB_DIR.resolve()) or not target.is_file():
             return self.text("404 Not Found", 404)
         ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
@@ -465,6 +492,12 @@ class Handler(BaseHTTPRequestHandler):
         conn = get_conn()
         try:
             kg, index = get_ctx(conn)
+            if (
+                path in {"/api/review/plan", "/api/review/today"}
+                and "subject" in qs
+                and qs["subject"][0].strip() not in _subject_names(kg)
+            ):
+                return self.json({"error": "科目不存在"}, 400)
             if path == "/api/state":
                 return self.json(build_state(conn, kg, index))
             if path == "/api/settings/preferences":
@@ -478,20 +511,44 @@ class Handler(BaseHTTPRequestHandler):
                 t = infer(conn, kg, [kp], error_type=(qs.get("type") or ["程序性错误"])[0])
                 t["readiness"] = readiness(conn, kg, kp)
                 t["neighborhood"] = index.graph_neighborhood(kp, 2)
-                t["questions"] = index.similar_kp_questions(kp, 6)
+                t["questions"] = index.similar_kp_questions(conn, kp, 6)
                 node = kg.node(kp)
-                t["node"] = {"id": kp, "name": node["name"], "subject": node["subject"],
-                             "chapter": node["chapter"], "stage": node["stage"]}
+                t["node"] = {
+                    "id": kp,
+                    "name": node["name"],
+                    "subject": node["subject"],
+                    "chapter": node["chapter"],
+                    "stage": node["stage"],
+                }
                 return self.json(t)
             if path == "/api/questions":
                 limit = int((qs.get("limit") or ["100"])[0])
                 subject = (qs.get("subject") or [None])[0]
                 kp = (qs.get("kp") or [None])[0]
-                q = (qs.get("q") or [""])[0].strip()
-                if q:
-                    items = index.search_questions(q, top_k=min(limit, 50))
-                    return self.json({"items": items, "total": len(items)})
-                items = list_questions(conn, limit=limit, subject=subject, kp=kp)
+                query = (qs.get("q") or [""])[0].strip()
+                if query:
+                    if len(query) > 500:
+                        raise ValueError()
+                    scope = [subject] if subject else _subject_names(kg)
+                    n = max(1, min(limit, 50))
+                    items = [
+                        item for sub in scope for item in index.search_questions(conn, query, n, subject=sub)
+                    ]
+                    items.sort(
+                        key=lambda item: (
+                            query.casefold() not in item["stem"].casefold(),
+                            -item["score"],
+                            item["id"],
+                        )
+                    )
+                    items = [x for x in items if not kp or x["kp_primary"] == kp][:n]
+                    for item in items:
+                        item["kp_tags"] = json.loads(item["kp_tags"] or "[]")
+                else:
+                    offset = max(0, int((qs.get("offset") or ["0"])[0]))
+                    items = list_questions(
+                        conn, limit=max(1, min(300, limit)), subject=subject, kp=kp, offset=offset
+                    )
                 for it in items:
                     it["kp_name"] = kg.name(it["kp_primary"])
                 return self.json({"items": items, "total": len(items)})
@@ -504,45 +561,71 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/review/today":
                 subject = (qs.get("subject") or [""])[0].strip()
                 if subject:
-                    plan = get_plan(conn, kg, subject=subject, max_questions=get_preferences(conn)["plan_per_subject"])
+                    plan = get_plan(
+                        conn, kg, subject=subject, max_questions=get_preferences(conn)["plan_per_subject"]
+                    )
                     due = due_items(conn, kg, subject=subject)
-                    return self.json({**due, "plan": plan, "plans": {subject: plan}, "subjects": _subject_names(kg)})
+                    return self.json(
+                        {**due, "plan": plan, "plans": {subject: plan}, "subjects": _subject_names(kg)}
+                    )
                 plans = _plans_by_subject(conn, kg)
-                return self.json({**due_items(conn, kg), "plan": _merge_plans(plans), "plans": plans, "subjects": _subject_names(kg)})
+                return self.json(
+                    {
+                        **due_items(conn, kg),
+                        "plan": _merge_plans(plans),
+                        "plans": plans,
+                        "subjects": _subject_names(kg),
+                    }
+                )
             if path == "/api/review/plan":
                 refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
                 subject = (qs.get("subject") or [""])[0].strip()
                 if subject:
-                    return self.json(get_plan(conn, kg, subject=subject, refresh=refresh,
-                                              max_questions=get_preferences(conn)["plan_per_subject"]))
+                    return self.json(
+                        get_plan(
+                            conn,
+                            kg,
+                            subject=subject,
+                            refresh=refresh,
+                            max_questions=get_preferences(conn)["plan_per_subject"],
+                        )
+                    )
                 plans = _plans_by_subject(conn, kg, refresh=refresh)
                 return self.json(_merge_plans(plans))
+            if path == "/api/report/history":
+                return self.json(
+                    {
+                        "reports": [
+                            {"week": w, "report": json.loads(r)}
+                            for w, r in conn.execute(
+                                "SELECT week,payload FROM reports WHERE user_id=? ORDER BY week DESC LIMIT 12",
+                                (USER_ID,),
+                            )
+                        ]
+                    }
+                )
             if path == "/api/report/weekly":
                 rep = report.weekly(conn, kg)
-                try:
-                    week_key = str(rep.get("period") or rep.get("week_label") or "")
-                    conn.execute("DELETE FROM reports WHERE user_id=? AND week=?",
-                                 (USER_ID, week_key))
+                week = datetime.now().strftime("%G-W%V")
+                with conn:
+                    conn.execute("DELETE FROM reports WHERE user_id=? AND week=?", (USER_ID, week))
                     conn.execute(
                         "INSERT INTO reports(user_id,week,payload,created_at) VALUES(?,?,?,?)",
-                        (USER_ID, week_key, json.dumps(rep, ensure_ascii=False), now_str()))
-                    conn.commit()
-                except Exception:
-                    pass
+                        (USER_ID, week, json.dumps(rep, ensure_ascii=False), now_str()),
+                    )
                 if (qs.get("format") or [""])[0] == "md":
                     md = report.to_markdown(rep)
-                    return self.text(md, 200, "text/markdown; charset=utf-8", {
-                        "Content-Disposition": 'attachment; filename="weekly-report.md"'})
+                    return self.text(
+                        md,
+                        200,
+                        "text/markdown; charset=utf-8",
+                        {"Content-Disposition": 'attachment; filename="weekly-report.md"'},
+                    )
                 return self.json(rep)
             if path == "/api/bench":
-                cached = DATA_DIR / "results.json"
-                if cached.exists():
-                    return self.json(json.loads(cached.read_text(encoding="utf-8")))
                 return self.json(bench_mod.run_bench(conn, kg, index))
             if path == "/api/llm/status":
                 return self.json(llm.status())
-            if path == "/api/health":
-                return self.json({"ok": True, "time": now_str()})
             return self.json({"error": "not found"}, 404)
         finally:
             conn.close()
@@ -553,15 +636,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.capture(body)
         if path == "/api/import":
             return self.import_file(body)
-        if path == "/api/kg/enrich":
+        if path in ("/api/kg/enrich", "/api/kg/confirm"):
             subject = (body.get("subject") or "").strip()
             if not subject:
                 return self.json({"error": "subject required"}, 400)
             conn = get_conn()
             try:
                 kg, _ = get_ctx(conn)
-                result = webkb.enrich_subject(conn, kg, subject)
-                invalidate()
+                if path.endswith("confirm"):
+                    result = webkb.confirm(conn, subject, body["proposal_id"])
+                    invalidate()
+                else:
+                    result = webkb.enrich_subject(conn, kg, subject)
                 return self.json({"ok": True, "result": result})
             finally:
                 conn.close()
@@ -577,18 +663,23 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 kg, index = get_ctx(conn)
                 result = bench_mod.run_bench(conn, kg, index)
-                bench_mod.save(result)
                 return self.json(result)
             finally:
                 conn.close()
-        if path == "/api/settings/llm":
-            return self.save_llm_settings(body)
         if path == "/api/settings/preferences":
             return self.save_preferences(body)
-        if path == "/api/reset":
-            invalidate()
-            init_db(reset=True)
-            return self.json({"ok": True, "message": "数据已重置为种子数据"})
+        if re.fullmatch(r"/api/questions/[A-Za-z0-9_-]+/answer", path):
+            from contextlib import closing
+
+            with closing(get_conn()) as conn, conn:
+                qid = path.split("/")[3]
+                q = get_question(conn, qid)
+                answer = body.get("answer", "").strip()
+                if not q or not 0 < len(answer) <= 1800 or quality.check_answer(q["stem"], answer) == "冲突":
+                    return self.json({"error": "答案无效或与验算结果冲突"}, 400)
+                conn.execute("UPDATE questions SET answer=? WHERE id=?", (answer, qid))
+                conn.execute("DELETE FROM plans")
+            return self.json({"ok": True})
         return self.json({"error": "not found"}, 404)
 
     # -------- 具体接口
@@ -596,16 +687,18 @@ class Handler(BaseHTTPRequestHandler):
         data_url = body.get("image") or ""
         manual = normalize(body.get("text") or "")
         image_bytes = _decode_data_url(data_url) if data_url else None
-        image_url = _save_image(data_url) if data_url else None
-
-        # 演示样例：直接读取 data/demo_images 下的图片（内含 OCR 元数据）
+        image_url, image_bytes = _save_image(image_bytes) if data_url else (None, None)
+        if data_url and not image_bytes and not manual:
+            return self.json({"error": "图片无法读取或过大，请换图或粘贴题干"}, 400)
+        if len(manual) > 6000:
+            raise ValueError()
         demo_name = body.get("demo") or ""
         if demo_name and not image_bytes:
             candidate = DEMO_DIR / Path(demo_name).name
             if candidate.is_file():
                 image_bytes = candidate.read_bytes()
                 image_url = f"/demo/{candidate.name}"
-        capture = ocr.analyze(image_bytes, manual)
+        capture = ocr.analyze(image_bytes, manual, body.get("formula_only") is True)
         if image_url:
             capture["image_url"] = image_url
 
@@ -615,36 +708,36 @@ class Handler(BaseHTTPRequestHandler):
             text = capture.get("text") or manual
             subject_hint = (body.get("subject") or "").strip()
             understanding = None
-            kb_auto = None
             if text.strip():
                 from .core.understand import understand
 
-                understanding = understand(conn, kg, index, text,
-                                           subject_hint=subject_hint,
-                                           engine=body.get("engine") or "auto",
-                                           formulas=capture.get("formulas") or [])
-                # 没有匹配知识点时，自动检索网络知识库，不要求用户手填
-                if subject_hint and not (understanding.get("knowledge_points") or []):
-                    try:
-                        kb_auto = webkb.bootstrap_subject(
-                            conn, kg, subject_hint, f"{subject_hint} {text[:120]}")
-                        invalidate()
-                        kg, index = get_ctx(conn)
-                        understanding = understand(conn, kg, index, text,
-                                                   subject_hint=subject_hint,
-                                                   engine=body.get("engine") or "auto",
-                                                   formulas=capture.get("formulas") or [])
-                        understanding["kb_auto"] = kb_auto
-                        capture["steps"].append({
-                            "name": "知识库检索", "status": "ok",
-                            "detail": f"自动检索并补充 {len(kb_auto.get('nodes') or [])} 个知识点"})
-                    except Exception:
-                        kb_auto = None
-                capture["steps"].append({
-                    "name": "语义理解", "status": "ok",
-                    "detail": f"{understanding.get('engine')} · 主知识点 "
-                              f"{(understanding.get('knowledge_points') or [{}])[0].get('name', '未命中')}"})
-            return self.json({"capture": capture, "understanding": understanding, "kb": kb_auto})
+                understanding = understand(
+                    conn,
+                    kg,
+                    index,
+                    text,
+                    subject_hint=subject_hint,
+                    engine=body.get("engine") or "auto",
+                    formulas=capture.get("formulas") or [],
+                )
+                from .core.question_gen import answer_question
+
+                primary = next((x["id"] for x in understanding["knowledge_points"]), None)
+                understanding["answer"] = (
+                    quality.solve(text)
+                    or understanding.get("answer")
+                    or (answer_question(conn, kg, primary, text) if primary else "")
+                )
+                understanding["answer_status"] = quality.check_answer(text, understanding["answer"])
+                capture["steps"].append(
+                    {
+                        "name": "知识点检索",
+                        "status": "ok",
+                        "detail": f"{understanding.get('engine')} · 主知识点 "
+                        f"{(understanding.get('knowledge_points') or [{}])[0].get('name', '未命中')}",
+                    }
+                )
+            return self.json({"capture": capture, "understanding": understanding})
         finally:
             conn.close()
 
@@ -669,8 +762,7 @@ class Handler(BaseHTTPRequestHandler):
         for it in items:
             it["subject"] = subject
             it["question_type"] = qtype
-        return self.json({"ok": True, "filename": filename,
-                          "count": len(items), "items": items})
+        return self.json({"ok": True, "filename": filename, "count": len(items), "items": items})
 
     def create_question(self, body: dict):
         stem = normalize(body.get("stem") or "")
@@ -680,46 +772,26 @@ class Handler(BaseHTTPRequestHandler):
         try:
             kg, index = get_ctx(conn)
             qid = _next_qid(conn)
-            subject = (body.get("subject") or "数学").strip()
-            subject_was_new = subject not in {n.get("subject") for n in kg.nodes.values()}
+            subject = (body.get("subject") or "").strip()
             custom_kp = (body.get("custom_kp") or "").strip()
-            kp_ids = [k for k in (body.get("kp_ids") or []) if kg.has(k)]
-            kb = None
-            custom_found = conn.execute(
-                "SELECT id FROM knowledge_points WHERE name=? AND subject=?",
-                (custom_kp, subject)).fetchone() if custom_kp else None
-            if custom_kp and not custom_found and body.get("build_kb", True):
-                try:
-                    kb = webkb.bootstrap_subject(conn, kg, subject, f"{custom_kp} {stem[:80]}")
-                    invalidate()
-                    kg, index = get_ctx(conn)
-                except Exception:
-                    kb = None
-
-            # 新科目/新知识点：由用户录入直接扩图，而不是只允许预设科目
+            if not 0 < len(subject) <= 40 or len(stem) > 6000 or len(custom_kp) > 64:
+                raise ValueError()
+            conn.execute("BEGIN IMMEDIATE")
+            match = quality.exact(conn, subject, stem)
+            if match:
+                q = build_question_detail(conn, kg, index, match["id"])
+                return self.json(
+                    {"ok": True, "duplicate": True, "question": q, "trace": q["trace"], "mastery_updates": {}}
+                )
+            kp_ids = list(dict.fromkeys(body.get("kp_ids") or []))
+            if any(not kg.has(k) or kg.node(k)["subject"] != subject for k in kp_ids) or len(kp_ids) > 6:
+                return self.json({"error": "知识点须属于当前科目，最多选择六个"}, 400)
             if custom_kp:
-                found = conn.execute(
-                    "SELECT id FROM knowledge_points WHERE name=? AND subject=?",
-                    (custom_kp, subject)).fetchone()
-                if found:
-                    kp_id = found["id"]
-                else:
-                    kp_id = "custom_" + hashlib.sha1(
-                        f"{subject}|{custom_kp}".encode("utf-8")).hexdigest()[:10]
-                    emb = vectorize(f"{custom_kp} {subject}")
-                    conn.execute(
-                        "INSERT INTO knowledge_points(id,name,subject,stage,chapter,aliases,description,embedding)"
-                        " VALUES(?,?,?,?,?,?,?,?)",
-                        (kp_id, custom_kp, subject, "自定义", "自定义",
-                         custom_kp, f"用户录入的知识点：{custom_kp}", pack(emb)))
-                    conn.commit()
-                    invalidate()
-                    kg, index = get_ctx(conn)
-                if kp_id not in kp_ids:
-                    kp_ids.insert(0, kp_id)
-
+                kid = webkb.insert_node(conn, subject, custom_kp)
+                kg = KnowledgeGraph.load(conn)
+                kp_ids = list(dict.fromkeys([kid, *kp_ids]))[:6]
             if not kp_ids:
-                kp_ids = [c["id"] for c in index.search_kps(stem, 3, subject=subject)]
+                kp_ids = [c["id"] for c in index.search_kps(stem, 1, subject=subject)]
             if not kp_ids:
                 return self.json({"error": "未能关联知识点，请选择或填写知识点"}, 400)
             primary = kp_ids[0]
@@ -729,7 +801,21 @@ class Handler(BaseHTTPRequestHandler):
             answer = str(body.get("answer") or "").strip()
             if not answer:
                 from .core.question_gen import answer_question
+
                 answer = answer_question(conn, kg, primary, stem)
+            if len(answer) > 1800 or quality.check_answer(stem, answer) == "冲突":
+                return self.json({"error": "答案与验算结果冲突，请核对"}, 400)
+            if (
+                not isinstance(formulas, list)
+                or len(formulas) > 100
+                or any(not isinstance(f, str) for f in formulas)
+            ):
+                raise ValueError()
+            image = body.get("image_path") or ""
+            if image and not re.fullmatch(r"/(?:uploads|demo)/[\w.-]+\.(?:png|jpg|jpeg)", image):
+                raise ValueError()
+            if not 0.0 <= float(body.get("difficulty", 0.5)) <= 1:
+                raise ValueError()
             analysis = body.get("analysis") or ""
             steps = body.get("solution_steps") or []
             if steps:
@@ -737,45 +823,54 @@ class Handler(BaseHTTPRequestHandler):
             emb = vectorize(stem)
             qtype = str(body.get("question_type") or "错题").strip()
             if qtype not in ("错题", "普通题", "例题"):
-                qtype = "错题"
+                raise ValueError()
+            ocr_score = body.get("ocr_confidence")
+            if ocr_score is not None and not 0 <= float(ocr_score) <= 1:
+                raise ValueError()
             conn.execute(
                 "INSERT INTO questions(id,subject,stem,plain,formulas,answer,analysis,image_path,"
                 "ocr_engine,ocr_confidence,kp_primary,kp_tags,error_type,error_cause,difficulty,"
                 "source,question_type,engine,created_at,embedding) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (qid, subject, stem, plain, json.dumps(formulas, ensure_ascii=False),
-                 answer, analysis, body.get("image_path") or "",
-                 body.get("ocr_engine") or "manual", float(body.get("ocr_confidence") or 1.0),
-                 primary, json.dumps(kp_ids, ensure_ascii=False),
-                 body.get("error_type") or "程序性错误",
-                 body.get("error_cause") or "", float(body.get("difficulty") or 0.5),
-                 "user", qtype, body.get("engine") or "offline-rule", now_str(), pack(emb)))
-            conn.commit()
-            kb_enrich = None
-            try:
-                node_count = conn.execute(
-                    "SELECT COUNT(*) FROM knowledge_points WHERE subject=?",
-                    (subject,)).fetchone()[0]
-                q_count = conn.execute(
-                    "SELECT COUNT(*) FROM questions WHERE subject=? AND source!='seed'",
-                    (subject,)).fetchone()[0]
-            except Exception:
-                node_count, q_count = 99, 99
-            if body.get("enrich_kb", True) and node_count <= 12 and q_count <= 5:
-                try:
-                    kb_enrich = webkb.enrich_subject(conn, kg, subject)
-                    invalidate()
-                    kg, index = get_ctx(conn)
-                except Exception as e:
-                    print(f"[kb enrich] {subject}: {e}")
-                    kb_enrich = None
-            invalidate()
-            kg, index = get_ctx(conn)
-            t = infer(conn, kg, kp_ids, error_type=body.get("error_type") or "程序性错误",
-                      question_id=qid, save=True)
+                (
+                    qid,
+                    subject,
+                    stem,
+                    plain,
+                    json.dumps(formulas, ensure_ascii=False),
+                    answer,
+                    analysis,
+                    body.get("image_path") or "",
+                    body.get("ocr_engine") or "manual",
+                    body.get("ocr_confidence"),
+                    primary,
+                    json.dumps(kp_ids, ensure_ascii=False),
+                    body.get("error_type") or "程序性错误",
+                    body.get("error_cause") or "",
+                    float(body.get("difficulty") or 0.5),
+                    "user",
+                    qtype,
+                    body.get("engine") or "offline-rule",
+                    now_str(),
+                    pack(emb),
+                ),
+            )
+            quality.index_question(conn, qid, subject, stem)
+            conn.execute("DELETE FROM plans")
+            t = infer(
+                conn,
+                kg,
+                kp_ids,
+                error_type=body.get("error_type") or "程序性错误",
+                question_id=qid,
+                save=True,
+            )
             updates = apply_error_evidence(conn, kg, t) if qtype == "错题" else {}
+            conn.commit()
+            if custom_kp:
+                invalidate()
+                kg, index = get_ctx(conn)
             detail = build_question_detail(conn, kg, index, qid)
-            return self.json({"ok": True, "question": detail, "trace": t,
-                              "mastery_updates": updates, "kb": kb, "kb_enrich": kb_enrich})
+            return self.json({"ok": True, "question": detail, "trace": t, "mastery_updates": updates})
         finally:
             conn.close()
 
@@ -786,21 +881,40 @@ class Handler(BaseHTTPRequestHandler):
             detail = build_question_detail(conn, kg, index, qid, save_trace=True)
             if not detail:
                 return self.json({"error": "question not found"}, 404)
+            conn.commit()
             return self.json({"ok": True, "trace": detail["trace"]})
         finally:
             conn.close()
 
     def review_grade(self, body: dict):
         kp_id = body.get("kp_id") or ""
-        grade = int(body.get("grade") or 3)
+        grade = int(body.get("grade", 0))
         conn = get_conn()
         try:
             kg, _ = get_ctx(conn)
             if not kg.has(kp_id):
                 return self.json({"error": "unknown kp"}, 404)
-            result = grade_review(conn, kg, kp_id, grade, body.get("question_id"))
-            return self.json({"ok": True, "result": result,
-                              "readiness": readiness(conn, kg, kp_id)})
+            if grade not in (1, 2, 3, 4):
+                raise ValueError()
+            qid = body.get("question_id")
+            day = now_str()[:10]
+            sub = kg.node(kp_id)["subject"]
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM finished WHERE day=? AND qid=?", (day, qid)).fetchone():
+                return self.json({"error": "今天已评分"}, 409)
+            row = conn.execute(
+                "SELECT payload FROM plans WHERE user_id=? AND date=?", (USER_ID, day + "|" + sub)
+            ).fetchone()
+            tasks = json.loads(row[0])["tasks"] if row else []
+            task = next((t for t in tasks if t["question_id"] == qid and t["kp_id"] == kp_id), None)
+            if not task:
+                return self.json({"error": "请刷新今日计划"}, 409)
+            conn.execute(
+                "INSERT INTO finished VALUES(?,?,?,?)", (day, qid, sub, json.dumps(task, ensure_ascii=False))
+            )
+            result = grade_review(conn, kg, kp_id, grade, qid)
+            conn.commit()
+            return self.json({"ok": True, "result": result, "readiness": readiness(conn, kg, kp_id)})
         finally:
             conn.close()
 
@@ -808,69 +922,27 @@ class Handler(BaseHTTPRequestHandler):
         conn = get_conn()
         try:
             prefs = save_preferences(conn, body)
-            conn.execute("DELETE FROM plans")
-            conn.commit()
             return self.json({"ok": True, "preferences": prefs})
         finally:
             conn.close()
 
-    def save_llm_settings(self, body: dict):
-        api_key = (body.get("api_key") or "").strip()
-        base_url = (body.get("base_url") or "https://api.deepseek.com/v1").strip()
-        model = (body.get("model") or "deepseek-chat").strip()
-        if not api_key:
-            return self.json({"error": "API Key 不能为空"}, 400)
-        os.environ["LLM_API_KEY"] = api_key
-        os.environ["LLM_BASE_URL"] = base_url
-        os.environ["LLM_MODEL"] = model
-        env_path = BASE_DIR / ".env"
-        lines = []
-        if env_path.exists():
-            lines = [ln for ln in env_path.read_text(encoding="utf-8").splitlines()
-                     if not ln.startswith(("LLM_API_KEY=", "LLM_BASE_URL=", "LLM_MODEL="))]
-        lines += [f"LLM_API_KEY={api_key}", f"LLM_BASE_URL={base_url}", f"LLM_MODEL={model}"]
-        env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        return self.json({"ok": True, "llm": llm.status()})
 
-
-def main(host: str = "127.0.0.1", port: int | None = None):
-    load_env()
-    init_db()
-    host = os.environ.get("HOST", host)
-    port = port or int(os.environ.get("PORT", "8787"))
-    ai_host = os.environ.get("AI_HOST", "0.0.0.0")
-    ai_port = int(os.environ.get("AI_PORT", "8788"))
-    ai_api.start_background(ai_host, ai_port)
-    server = ThreadingHTTPServer((host, port), Handler)
-    print(f"错题溯源原型已启动： http://{host}:{port}")
-    if host in ("0.0.0.0", "::"):
-        import socket
+def main():
+    for uid in access.configure():
+        access.profile.set(uid)
+        init_db()
+    with access.Server(("127.0.0.1", 8787), Handler) as server:
+        lan = ai_api.start_background("0.0.0.0", 8788)
+        print("错题溯源 http://127.0.0.1:8787", flush=True)
         try:
-            lan = socket.gethostbyname(socket.gethostname())
-            print(f"局域网访问： http://{lan}:{port}")
-        except Exception:
+            server.serve_forever()
+        except KeyboardInterrupt:
             pass
-    print(f"数据目录： {DATA_DIR}")
-    print("Ctrl+C 停止")
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\n已停止")
-    finally:
-        server.server_close()
+        finally:
+            if lan:
+                lan.shutdown()
+                lan.server_close()
 
 
 if __name__ == "__main__":
     main()
-
-
-
-
-
-
-
-
-
-
-
-

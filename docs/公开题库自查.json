@@ -1,0 +1,51 @@
+{
+  "backend": "fastText-zh",
+  "source": "CMMLU test / d6e7b716d8ac694f38969a6c0407437d1fded799",
+  "task": "仅凭题干推测宽学科。并列算未命中。无知识点、根因或学习成效标签。",
+  "courses": {
+    "computer_science": {
+      "label": "计算机408",
+      "skipped": 3,
+      "n": 201,
+      "correct": 151,
+      "predictions": {
+        "物理": 26,
+        "计算机408": 151,
+        "数学": 24
+      }
+    },
+    "college_mathematics": {
+      "label": "数学",
+      "skipped": 1,
+      "n": 104,
+      "correct": 95,
+      "predictions": {
+        "数学": 95,
+        "物理": 6,
+        "计算机408": 3
+      }
+    },
+    "high_school_mathematics": {
+      "label": "数学",
+      "skipped": 2,
+      "n": 162,
+      "correct": 143,
+      "predictions": {
+        "数学": 143,
+        "计算机408": 8,
+        "物理": 11
+      }
+    },
+    "high_school_physics": {
+      "label": "物理",
+      "skipped": 2,
+      "n": 108,
+      "correct": 90,
+      "predictions": {
+        "物理": 90,
+        "计算机408": 8,
+        "数学": 10
+      }
+    }
+  }
+}

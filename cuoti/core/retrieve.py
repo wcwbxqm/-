@@ -1,28 +1,28 @@
 # -*- coding: utf-8 -*-
-"""三路混合检索：向量 + 关键词(BM25) + 图谱扩展，RRF 融合。
+"""混合检索：向量 + 关键词(BM25) + 图谱扩展，RRF 融合。
 
 设计参考 LightRAG（Guo et al., 2024）的 dual-level retrieval 与
 GraphRAG（Edge et al., 2024）的图扩展思想；融合策略采用
 Reciprocal Rank Fusion（Cormack et al., 2009）。
 """
+
 from __future__ import annotations
 
-import hashlib
-import sqlite3
+from collections import Counter, defaultdict
 
 import numpy as np
 
 from .bm25 import BM25
-from .db import get_conn
-from .config import DATA_DIR, EMBED_DIM, RRF_K
-from .embed import cosine, unpack, vectorize
-from .kg import KnowledgeGraph
-from .semantic import SemanticEmbedder
-from .text import normalize, tokenize
+from .config import EMBED_BACKEND, RRF_K
+from .embed import unpack, vectorize
+from .semantic import encoder
+from .static_vectors import encode, expand, model
+from .text import tokenize
 
 
-def _rrf(rank_lists: dict[str, list[str]], weights: dict[str, float] | None = None,
-         k: float = RRF_K) -> dict[str, float]:
+def _rrf(
+    rank_lists: dict[str, list[str]], weights: dict[str, float] | None = None, k: float = RRF_K
+) -> dict[str, float]:
     weights = weights or {}
     fused: dict[str, float] = {}
     for name, ranked in rank_lists.items():
@@ -32,233 +32,233 @@ def _rrf(rank_lists: dict[str, list[str]], weights: dict[str, float] | None = No
     return fused
 
 
+class ProjectionIndex:
+    """大科目按随机超平面分桶。命中桶投票与关键词候选合并后精排。"""
+
+    def __init__(self, ids, matrix):
+        self.positions = {kid: i for i, kid in enumerate(ids)}
+        self.planes = np.random.default_rng(2026).standard_normal((matrix.shape[1], 64), dtype=np.float32)
+        self.tables = [defaultdict(list) for _ in range(8)]
+        for i, sig in enumerate(np.packbits(matrix @ self.planes > 0, axis=1)):
+            for table, code in zip(self.tables, sig):
+                table[int(code)].append(i)
+
+    def candidates(self, query, keywords):
+        votes = Counter()
+        for table, code in zip(self.tables, np.packbits(query @ self.planes > 0)):
+            votes.update(table.get(int(code), ())[:256])
+        return sorted({self.positions[k] for k in keywords} | {i for i, n in votes.most_common(192)})
+
+
 class HybridIndex:
-    def __init__(self, conn: sqlite3.Connection, kg: KnowledgeGraph):
-        # 索引持有独立的只读连接，避免与请求级连接生命周期耦合
-        self.conn = get_conn()
+    """只缓存科目内的知识点。题目按倒排表召回后再做有限次相似度计算。"""
+
+    def __init__(self, conn, kg):
         self.kg = kg
-        self.semantic = SemanticEmbedder()
-        self.vector_backend = "hash"
-        self.kp_ids: list[str] = []
-        self.kp_matrix = np.zeros((0, EMBED_DIM), dtype=np.float32)
-        self.kp_semantic = None
-        self.q_ids: list[str] = []
-        self.q_matrix = np.zeros((0, EMBED_DIM), dtype=np.float32)
-        self.q_semantic = None
-        self.kp_bm25 = BM25()
-        self.q_bm25 = BM25()
-        self.rebuild()
-
-    # ---------------------------------------------------------- 索引
-    def rebuild(self) -> None:
-        kp_rows = list(self.conn.execute(
-            "SELECT id,name,aliases,description,embedding FROM knowledge_points"))
-        self.kp_ids = [r["id"] for r in kp_rows]
-        if kp_rows:
-            self.kp_matrix = np.stack([unpack(r["embedding"]) for r in kp_rows])
-        else:
-            self.kp_matrix = np.zeros((0, EMBED_DIM), dtype=np.float32)
-        self.kp_bm25 = BM25()
-        kp_texts = []
-        for r in kp_rows:
-            text = f"{r['name']} {r['name']} {r['name']} {r['aliases']} {r['description']}"
-            self.kp_bm25.add(r["id"], tokenize(text))
-            kp_texts.append(f"{r['name']}；{r['aliases']}；{r['description']}")
-
-        q_rows = list(self.conn.execute(
-            "SELECT id,stem,answer,embedding FROM questions"))
-        self.q_ids = [r["id"] for r in q_rows]
-        if q_rows:
-            self.q_matrix = np.stack([unpack(r["embedding"]) for r in q_rows])
-        else:
-            self.q_matrix = np.zeros((0, EMBED_DIM), dtype=np.float32)
-        self.q_bm25 = BM25()
-        q_texts = []
-        for r in q_rows:
-            self.q_bm25.add(r["id"], tokenize(f"{r['stem']} {r['answer'] or ''}"))
-            q_texts.append(f"{r['stem']} {r['answer'] or ''}".strip())
-
-        # 语义矩阵只在本地模型存在时构建；失败则继续使用哈希向量。
-        self.kp_semantic = None
-        self.q_semantic = None
-        self.vector_backend = "hash"
+        self.semantic = encoder()
+        self.vector_backend = "hash" if EMBED_BACKEND == "hash" or not model() else "fastText-zh"
         if self.semantic.available:
-            try:
-                signature = hashlib.md5((
-                    self.semantic.backend + "\n" + "\n".join(kp_texts) +
-                    "\n--QUESTIONS--\n" + "\n".join(q_texts)).encode("utf-8")).hexdigest()
-                cache_path = DATA_DIR / "semantic_cache.npz"
-                kp_sem = q_sem = None
-                if cache_path.exists():
-                    try:
-                        cached = np.load(cache_path)
-                        if str(cached["signature"]) == signature:
-                            kp_sem = cached["kp"].astype(np.float32)
-                            q_sem = cached["q"].astype(np.float32)
-                    except Exception:
-                        kp_sem = q_sem = None
-                if kp_sem is None or q_sem is None:
-                    kp_sem = self.semantic.encode(kp_texts) if kp_texts else None
-                    q_sem = self.semantic.encode(q_texts) if q_texts else None
-                    if kp_sem is not None and q_sem is not None:
-                        try:
-                            np.savez(cache_path, signature=signature, kp=kp_sem, q=q_sem)
-                        except Exception:
-                            pass
-                if kp_sem is not None and q_sem is not None:
-                    self.kp_semantic = kp_sem
-                    self.q_semantic = q_sem
-                    self.vector_backend = self.semantic.backend
-            except Exception as exc:
-                print(f"[semantic] 向量构建失败，回退哈希: {exc}")
+            self.vector_backend = self.semantic.backend
+        self.bge_subjects = set()
+        self.groups = {}
+        for kid, node in kg.nodes.items():
+            self.groups.setdefault(node["subject"], []).append(kid)
+        self.indices = {}
+        self.buckets = {}
+        for subject, ids in self.groups.items():
+            bm = BM25()
+            texts = []
+            hashes = []
+            for kid in ids:
+                row = kg.node(kid)
+                text = f"{row['name']} {row['name']} {row['aliases']} {row['description']}"
+                bm.add(kid, tokenize(text))
+                texts.append(text)
+                hashes.append(unpack(row["embedding"]))
+            dense = None
+            if self.semantic.available:
+                dense = self._neural(texts)
+                if dense is not None:
+                    self.bge_subjects.add(subject)
+            if dense is None:
+                dense = (
+                    np.stack([encode(t) for t in texts])
+                    if self.vector_backend != "hash"
+                    else np.zeros((len(texts), 1), np.float32)
+                )
+            self.indices[subject] = (bm, dense, np.stack(hashes))
+            if len(ids) > 384:
+                self.buckets[subject] = tuple(ProjectionIndex(ids, m) for m in self.indices[subject][1:])
 
-    # ---------------------------------------------------------- 知识点检索
-    def search_kps(self, query: str, top_k: int = 5, subject: str = "") -> list[dict]:
-        query = normalize(query)
+        if self.semantic.available and not self.bge_subjects:
+            self.vector_backend = "fastText-zh" if model() else "hash"
+
+    def _neural(self, texts, query=False):
+        try:
+            arr = self.semantic.encode(texts, query=query)
+            if arr is not None and arr.shape == (len(texts), self.semantic.dim) and np.isfinite(arr).all():
+                return arr
+        except (RuntimeError, ValueError, TypeError, MemoryError, AttributeError):
+            pass
+        return None
+
+    def search_kps(self, query, top_k=5, subject=""):
         if not query:
             return []
-        vec_scores = np.zeros(len(self.kp_ids))
-        if self.kp_semantic is not None:
-            qv = self.semantic.encode_one(query, query=True)
-            if qv is not None:
-                vec_scores = self.kp_semantic @ qv
-        if self.kp_semantic is None or not np.any(vec_scores):
-            qv = vectorize(query)
-            vec_scores = self.kp_matrix @ qv if len(self.kp_ids) else np.zeros(0)
-        allowed = None
-        if subject:
-            allowed = {kid for kid, n in self.kg.nodes.items()
-                       if n.get("subject") == subject}
-        vec_order = list(np.argsort(-vec_scores))
-        if allowed is not None:
-            vec_order = [i for i in vec_order if self.kp_ids[i] in allowed]
-        vec_rank = [self.kp_ids[i] for i in vec_order[: max(8, top_k * 3)]]
-        bm25_limit = max(16, top_k * 6) if allowed is not None else max(8, top_k * 3)
-        bm25_hits = self.kp_bm25.search(tokenize(query), limit=bm25_limit)
-        if allowed is not None:
-            bm25_hits = [(doc, sc) for doc, sc in bm25_hits if doc in allowed]
-        bm25_rank = [doc for doc, _ in bm25_hits
-                     if allowed is None or doc in allowed][: max(8, top_k * 3)]
-        bm25_map = dict(bm25_hits)
+        if not subject:
+            combined = [hit for sub in self.groups for hit in self.search_kps(query, top_k, sub)]
+            return sorted(combined, key=lambda h: -h["score"])[:top_k]
+        query = expand(query)
+        ids = self.groups.get(subject)
+        if not ids:
+            return []
+        bm, dense, hashes = self.indices[subject]
+        lim = max(10, top_k * 3)
+        bm25_map = dict(bm.search(tokenize(query), lim))
+        hq = vectorize(query)
+        if subject in self.bge_subjects:
+            emb = self._neural([query], True)
+            sq = emb[0] if emb is not None else np.zeros(dense.shape[1], np.float32)
+        else:
+            sq = encode(query) if dense.shape[1] > 1 else np.zeros(1, np.float32)
+        if subject in self.buckets:
+            d, h = self.buckets[subject]
+            positions = sorted(set(d.candidates(sq, bm25_map)) | set(h.candidates(hq, bm25_map)))
+            if not positions:
+                return []
+            ids = [ids[i] for i in positions]
+            dense, hashes = dense[positions], hashes[positions]
+        lex = dict(zip(ids, (hashes @ hq).tolist()))
+        sem = dict(zip(ids, (dense @ sq).tolist()))
 
-        # 第三路：图谱扩展。以关键词/向量的前几名作为锚点，沿前置边扩散。
-        # 锚点本身已出现在前两路中，这里只贡献「新增的邻居」，避免重复计分。
-        anchors = list(dict.fromkeys(bm25_rank[:3] + vec_rank[:3]))
-        anchor_set = set(anchors)
-        graph_scores: dict[str, float] = {}
+        def ranking(scores, threshold):
+            return sorted((k for k in ids if scores[k] > threshold), key=lambda k: -scores[k])[:lim]
+
+        vec_rank = ranking(lex, 0.04)
+        sem_rank = ranking(sem, 0.12)
+        bm25_rank = list(bm25_map)
+        anchors = list(dict.fromkeys(bm25_rank[:3] + vec_rank[:3] + sem_rank[:2]))
+        graph = {}
         for anchor in anchors:
-            base = max(bm25_map.get(anchor, 0.0), 1.0)
-            for anc, info in self.kg.ancestor_paths(anchor, max_depth=2).items():
-                if anc in anchor_set:
-                    continue
-                if allowed is not None and anc not in allowed:
-                    continue
-                graph_scores[anc] = max(graph_scores.get(anc, 0.0), base * info["weight"])
-        graph_rank = [k for k, _ in sorted(graph_scores.items(), key=lambda kv: -kv[1])]
-
-        fused = _rrf({"vec": vec_rank, "bm25": bm25_rank, "graph": graph_rank},
-                     {"vec": 1.0, "bm25": 1.2, "graph": 0.8})
-
-        if allowed is not None:
-            fused = {k: v for k, v in fused.items() if k in allowed}
-
-        # 名称/别名精确命中加权（短文本场景下强信号）；越长的别名越具体
-        for kp_id in list(fused.keys()):
-            node = self.kg.node(kp_id)
-            names = [node.get("name", "")] + str(node.get("aliases", "")).split()
-            matched = [len(n) for n in names if n and len(n) >= 2 and n in query]
-            if matched:
-                fused[kp_id] += min(0.02, 0.004 * max(matched))
-
-        ranked = sorted(fused.items(), key=lambda kv: -kv[1])[:top_k]
+            for parent, info in self.kg.ancestor_paths(anchor, 2).items():
+                if parent not in anchors and self.kg.node(parent)["subject"] == subject:
+                    graph[parent] = max(
+                        graph.get(parent, 0), max(1, bm25_map.get(anchor, 0)) * info["weight"]
+                    )
+        fused = _rrf(
+            {
+                "lex": vec_rank,
+                "bm25": bm25_rank,
+                "graph": sorted(graph, key=lambda k: -graph[k]),
+                "semantic": sem_rank,
+            },
+            {"lex": 0.8, "bm25": 1.2, "graph": 0.55, "semantic": 0.85},
+        )
+        for k in fused:
+            row = self.kg.node(k)
+            names = [row["name"], *row["aliases"].split()]
+            hit = max([len(n) for n in names if len(n) >= 2 and n.casefold() in query.casefold()] + [0])
+            fused[k] += min(0.025, 0.0045 * hit)
         out = []
-        for kp_id, score in ranked:
-            node = self.kg.node(kp_id)
-            out.append({
-                "id": kp_id,
-                "name": node.get("name", kp_id),
-                "subject": node.get("subject", ""),
-                "stage": node.get("stage", ""),
-                "chapter": node.get("chapter", ""),
-                "score": round(float(score), 5),
-                "vector_backend": self.vector_backend,
-                "parts": {
-                    "vector": round(float(vec_scores[self.kp_ids.index(kp_id)])
-                                    if kp_id in self.kp_ids else 0.0, 4),
-                    "bm25": round(float(bm25_map.get(kp_id, 0.0)), 3),
-                    "graph": round(float(graph_scores.get(kp_id, 0.0)), 3),
-                },
-            })
+        for k in sorted(fused, key=lambda k: (-fused[k], k))[:top_k]:
+            row = self.kg.node(k)
+            out.append(
+                {
+                    "id": k,
+                    "vector_backend": self.vector_backend,
+                    **{field: row[field] for field in ("name", "subject", "chapter", "stage")},
+                    "score": round(fused[k], 6),
+                    "parts": {
+                        "vector": round(lex.get(k, 0), 4),
+                        "semantic": round(sem.get(k, 0), 4),
+                        "bm25": round(bm25_map.get(k, 0), 3),
+                        "graph": round(graph.get(k, 0), 3),
+                    },
+                }
+            )
         return out
 
-    # ---------------------------------------------------------- 错题检索
-    def search_questions(self, query: str, top_k: int = 5,
-                         kp_ids: list[str] | None = None) -> list[dict]:
-        query = normalize(query)
-        vec_scores = np.zeros(len(self.q_ids))
-        if query and self.q_semantic is not None:
-            qv = self.semantic.encode_one(query, query=True)
-            if qv is not None:
-                vec_scores = self.q_semantic @ qv
-        if not query:
-            vec_scores = np.zeros(len(self.q_ids))
-        elif self.q_semantic is None or not np.any(vec_scores):
-            qv = vectorize(query)
-            vec_scores = self.q_matrix @ qv if len(self.q_ids) else np.zeros(0)
-        vec_rank = [self.q_ids[i] for i in np.argsort(-vec_scores)[: max(10, top_k * 4)]]
-        bm25_hits = self.q_bm25.search(tokenize(query), limit=max(10, top_k * 4)) if query else []
-        bm25_rank = [q for q, _ in bm25_hits]
-        bm25_map = dict(bm25_hits)
-
-        # 图扩展：同一知识点及其前置/后继的错题，按图距离衰减
-        graph_scores: dict[str, float] = {}
-        if kp_ids:
-            related: dict[str, float] = {}
-            for kp in kp_ids:
-                related[kp] = max(related.get(kp, 0.0), 1.0)
-                for anc, info in self.kg.ancestor_paths(kp, max_depth=2).items():
-                    related[anc] = max(related.get(anc, 0.0), 0.45 * info["weight"])
-                for desc in self.kg.descendants(kp, max_depth=1):
-                    related[desc] = max(related.get(desc, 0.0), 0.35)
-            for row in self.conn.execute("SELECT id,kp_primary,kp_tags FROM questions"):
-                for kp in (row["kp_primary"],):
-                    if kp in related:
-                        graph_scores[row["id"]] = max(graph_scores.get(row["id"], 0.0), related[kp])
-        graph_rank = [q for q, _ in sorted(graph_scores.items(), key=lambda kv: -kv[1])]
-
-        fused = _rrf({"vec": vec_rank, "bm25": bm25_rank, "graph": graph_rank})
-        ranked = sorted(fused.items(), key=lambda kv: -kv[1])[:top_k]
-        out = []
-        for qid, score in ranked:
-            row = self.conn.execute(
-                "SELECT id,subject,stem,kp_primary,kp_tags,error_type,difficulty FROM questions WHERE id=?",
-                (qid,)).fetchone()
-            if not row:
+    def search_questions(self, conn, query, top_k=8, kp_ids=None, subject="", exclude=""):
+        if not subject:
+            return []
+        query = expand(query)
+        terms = list(dict.fromkeys(tokenize(query)))[:48]
+        hits = {}
+        if terms:
+            marks = ",".join("?" for _ in terms)
+            hits = dict(
+                conn.execute(
+                    f"SELECT qid,SUM(MIN(freq,3)) FROM qterms WHERE subject=? AND term IN ({marks}) GROUP BY qid ORDER BY 2 DESC,qid LIMIT 96",
+                    [subject, *terms],
+                )
+            )
+        related = {}
+        for kp in kp_ids or []:
+            if self.kg.node(kp)["subject"] != subject:
                 continue
-            out.append({
-                "id": row["id"],
-                "subject": row["subject"],
-                "stem": row["stem"],
-                "kp_primary": row["kp_primary"],
-                "kp_name": self.kg.name(row["kp_primary"]),
-                "error_type": row["error_type"],
-                "difficulty": row["difficulty"],
-                "score": round(float(score), 5),
-                "vector_backend": self.vector_backend,
-                "parts": {
-                    "vector": round(float(vec_scores[self.q_ids.index(qid)])
-                                    if qid in self.q_ids else 0.0, 4),
-                    "bm25": round(float(bm25_map.get(qid, 0.0)), 3),
-                    "graph": round(float(graph_scores.get(qid, 0.0)), 3),
-                },
-            })
-        return out
+            related[kp] = 1.0
+            for parent, w in self.kg.direct_prereqs(kp):
+                related[parent] = max(related.get(parent, 0), w * 0.5)
+        graph = {}
+        for kp, weight in list(related.items())[:10]:
+            for r in conn.execute(
+                "SELECT id FROM questions WHERE subject=? AND kp_primary=? ORDER BY difficulty LIMIT 12",
+                (subject, kp),
+            ):
+                graph[r[0]] = weight
+        pool = (set(hits) | set(graph)) - {exclude}
+        if not pool and kp_ids:
+            return []
+        marks = ",".join("?" for _ in pool)
+        rows = {
+            r["id"]: r
+            for r in conn.execute(
+                f"SELECT id,subject,stem,kp_primary,kp_tags,question_type,created_at,error_type,difficulty,embedding FROM questions WHERE subject=? AND id IN ({marks})",
+                [subject, *sorted(pool)],
+            )
+        }
+        if not kp_ids:
+            # 文本搜索只扩展至高相关知识点，避免短词检索被弱相关考点占满。
+            for hit in self.search_kps(query, 3, subject):
+                if hit["parts"]["bm25"] <= 0 and hit["parts"]["semantic"] < 0.65:
+                    continue
+                for r in conn.execute(
+                    "SELECT id,subject,stem,kp_primary,kp_tags,question_type,created_at,error_type,difficulty,embedding FROM questions WHERE subject=? AND kp_primary=? ORDER BY rowid DESC LIMIT 12",
+                    (subject, hit["id"]),
+                ):
+                    if r["id"] != exclude:
+                        rows[r["id"]] = r
+                        graph[r["id"]] = hit["score"]
+        query_vec = vectorize(query)
+        vec = {k: float(unpack(r["embedding"]) @ query_vec) for k, r in rows.items()}
+        signals = [("lex", hits), ("hash", vec), ("graph", graph)]
+        ids = sorted(rows, key=lambda k: (-hits.get(k, 0), k))[:32]
+        if ids and subject in self.bge_subjects:
+            qvec = self._neural([query], True)
+            vecs = self._neural([rows[k]["stem"] for k in ids])
+            if qvec is not None and vecs is not None:
+                signals.append(("bge", dict(zip(ids, (vecs @ qvec[0]).tolist()))))
+        fused = _rrf({name: sorted(scores, key=lambda k: (-scores[k], k)) for name, scores in signals})
+        ranking = sorted(
+            rows, key=lambda k: (query.casefold() not in rows[k]["stem"].casefold(), -fused.get(k, 0), k)
+        )
+        return [
+            {
+                **{f: rows[k][f] for f in rows[k].keys() if f != "embedding"},
+                "kp_name": self.kg.name(rows[k]["kp_primary"]),
+                "score": round(fused[k], 5),
+            }
+            for k in ranking[:top_k]
+        ]
 
-    def similar_kp_questions(self, kp_id: str, limit: int = 5) -> list[dict]:
-        rows = self.conn.execute(
-            "SELECT id,stem,error_type,difficulty FROM questions WHERE kp_primary=? "
-            "ORDER BY difficulty DESC LIMIT ?", (kp_id, limit)).fetchall()
-        return [dict(r) for r in rows]
+    def similar_kp_questions(self, conn, kp_id, limit=5):
+        return [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id,stem,error_type,difficulty FROM questions WHERE kp_primary=? ORDER BY difficulty DESC LIMIT ?",
+                (kp_id, limit),
+            )
+        ]
 
     def graph_neighborhood(self, kp_id: str, depth: int = 2) -> dict:
         neigh = {"nodes": [], "edges": []}
@@ -284,4 +284,3 @@ class HybridIndex:
                 if dst in seen:
                     neigh["edges"].append({"source": src, "target": dst, "weight": w})
         return neigh
-

@@ -1,23 +1,15 @@
-# -*- coding: utf-8 -*-
-"""图像/文本采集：图像质检 + OCR + 文本中的公式片段提取。
+"""图片解码与 CPU OCR。公式单图由专用编码器和解码器转换为 LaTeX。"""
 
-当前实现：RapidOCR（PP-OCR 的 ONNX 版本，Du et al., 2020）识别印刷/手写文本，
-再从识别文本中提取公式片段；没有接入视觉大模型，也没有完整公式 OCR。
-LaTeX-OCR / Nougat 属于后续可选方向，当前复杂公式需要人工校正。
-
-本仓库在无 GPU、无 OCR 模型的环境下提供两条可演示路径：
-1) 图片内嵌识别结果（PNG tEXt 元数据，由 scripts/make_demo_images.py 生成）；
-2) 手动输入题干（UI 支持边看原图边校正）。
-默认使用 RapidOCR（pip install -r requirements-ocr.txt）；也保留 PaddleOCR 适配器。
-"""
 from __future__ import annotations
 
 import io
-import json
 import os
+from functools import lru_cache
+from threading import RLock
 
 import numpy as np
 
+from .config import BASE_DIR
 from .text import extract_math_spans, normalize
 
 try:
@@ -36,27 +28,38 @@ def _quality(img) -> dict:
     if arr.size < 16:
         return {"score": 0.3, "brightness": 0.0, "blur": 0.0, "level": "low"}
     # 4 邻域拉普拉斯方差（清晰度）
-    lap = (4 * arr[1:-1, 1:-1] - arr[:-2, 1:-1] - arr[2:, 1:-1]
-           - arr[1:-1, :-2] - arr[1:-1, 2:])
+    lap = 4 * arr[1:-1, 1:-1] - arr[:-2, 1:-1] - arr[2:, 1:-1] - arr[1:-1, :-2] - arr[1:-1, 2:]
     blur = float(lap.var())
     brightness = float(arr.mean())
     blur_score = min(1.0, blur / 500.0)
     bright_score = 1.0 - min(1.0, abs(brightness - 128) / 128.0)
     score = round(0.55 * blur_score + 0.25 * bright_score + 0.20 * min(1.0, max(img.size) / 1600), 3)
     level = "high" if score >= 0.65 else ("medium" if score >= 0.4 else "low")
-    return {"score": score, "brightness": round(brightness, 1),
-            "blur": round(blur, 1), "level": level}
+    return {"score": score, "brightness": round(brightness, 1), "blur": round(blur, 1), "level": level}
 
 
-def _embedded_ocr(info: dict) -> dict | None:
-    raw = info.get("cuoti_ocr") or info.get("CUOTI_OCR")
-    if not raw:
-        return None
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        return None
-    return data if isinstance(data, dict) else None
+_lock = RLock()
+
+
+@lru_cache(maxsize=1)
+def formula_model():
+    from rapid_latex_ocr import LaTeXOCR
+
+    directory = BASE_DIR / "models" / "latex"
+    paths = [directory / p for p in ("image_resizer.onnx", "encoder.onnx", "decoder.onnx", "tokenizer.json")]
+    if not all(p.is_file() for p in paths):
+        raise FileNotFoundError("公式权重未安装")
+    return LaTeXOCR(
+        image_resizer_path=paths[0], encoder_path=paths[1], decoder_path=paths[2], tokenizer_json=paths[3]
+    )
+
+
+def read_formula(img):
+    with _lock:
+        result, _ = formula_model()(np.asarray(img.convert("RGB")))
+    if not result or len(result) > 1500 or result.count("{") != result.count("}"):
+        raise ValueError("公式识别结果需校正")
+    return result.strip()
 
 
 _RAPID_ENGINE = None
@@ -113,9 +116,7 @@ def _paddle_ocr(img) -> dict | None:
         return None
 
 
-
-
-def analyze(image_bytes: bytes | None, manual_text: str = "") -> dict:
+def analyze(image_bytes: bytes | None, manual_text: str = "", formula_only: bool = False) -> dict:
     """返回图像质检 + 识别结果 + 流水线步骤。"""
     steps = []
     result = {
@@ -131,6 +132,8 @@ def analyze(image_bytes: bytes | None, manual_text: str = "") -> dict:
     if image_bytes:
         try:
             img = Image.open(io.BytesIO(image_bytes))
+            if img.width * img.height > 16000000 or img.format not in ("JPEG", "PNG", "WEBP", "BMP"):
+                raise ValueError()
             img.load()
         except Exception:
             result["warnings"].append("图片无法解析，请更换 JPG/PNG 格式")
@@ -139,43 +142,63 @@ def analyze(image_bytes: bytes | None, manual_text: str = "") -> dict:
 
         quality = _quality(img)
         result["quality"] = quality
-        steps.append({
-            "name": "图像质检",
-            "status": "ok" if quality["level"] != "low" else "warn",
-            "detail": f"清晰度分值 {quality['score']:.2f}，亮度 {quality['brightness']:.0f}",
-        })
+        steps.append(
+            {
+                "name": "图像质检",
+                "status": "ok" if quality["level"] != "low" else "warn",
+                "detail": f"清晰度分值 {quality['score']:.2f}，亮度 {quality['brightness']:.0f}",
+            }
+        )
         if quality["level"] == "low":
             result["warnings"].append("图片偏模糊或偏暗，建议重拍；系统已保留原图以便人工校正")
 
-        rapid = _rapid_ocr(img)
+        if formula_only:
+            try:
+                latex = read_formula(img)
+                result.update(
+                    engine="rapid-latex-ocr",
+                    text=(normalize(manual_text) + " $" + latex + "$").strip(),
+                    formulas=[latex],
+                    image_size=f"{img.width}×{img.height}",
+                    confidence=None,
+                )
+                result["warnings"].append("请核对上下标和分式结构")
+                return result
+            except (ImportError, FileNotFoundError):
+                result["warnings"].append("未安装公式模型，已转普通文字识别，请核对")
+            except Exception:
+                result["warnings"].append("公式识别失败，请手动校对")
+        with _lock:
+            rapid = _rapid_ocr(img.convert("RGB"))
         if rapid:
             result["text"] = normalize(rapid["text"] + ("\n" + manual_text if manual_text else ""))
             result["confidence"] = rapid["confidence"]
             result["engine"] = "rapidocr"
-            steps.append({"name": "文本识别", "status": "ok",
-                          "detail": f"RapidOCR 置信度 {rapid['confidence']:.2f}"})
-            steps.append({"name": "公式识别", "status": "ok",
-                          "detail": f"还原 {len(extract_math_spans(result['text']))} 处公式/符号"})
+            steps.append(
+                {"name": "文本识别", "status": "ok", "detail": f"RapidOCR 置信度 {rapid['confidence']:.2f}"}
+            )
+            steps.append(
+                {
+                    "name": "公式识别",
+                    "status": "ok",
+                    "detail": f"还原 {len(extract_math_spans(result['text']))} 处公式/符号",
+                }
+            )
         else:
             paddle = _paddle_ocr(img)
             if paddle:
                 result["text"] = normalize(paddle["text"] + ("\n" + manual_text if manual_text else ""))
                 result["confidence"] = paddle["confidence"]
                 result["engine"] = paddle["engine"]
-                steps.append({"name": "文本识别", "status": "ok",
-                              "detail": f"PaddleOCR 置信度 {paddle['confidence']:.2f}"})
+                steps.append(
+                    {
+                        "name": "文本识别",
+                        "status": "ok",
+                        "detail": f"PaddleOCR 置信度 {paddle['confidence']:.2f}",
+                    }
+                )
             else:
-                embedded = _embedded_ocr(getattr(img, "info", {}) or {})
-                if embedded:
-                    result["text"] = normalize(embedded.get("text", "") or manual_text)
-                    result["formulas"] = embedded.get("formulas") or extract_math_spans(result["text"])
-                    result["confidence"] = float(embedded.get("confidence", 0.9))
-                    result["engine"] = embedded.get("engine", "demo-ocr")
-                    steps.append({"name": "文本识别", "status": "ok",
-                                  "detail": f"{result['engine']} · 置信度 {result['confidence']:.2f}"})
-                else:
-                    steps.append({"name": "文本识别", "status": "warn",
-                                  "detail": "OCR 未读到文字，请在右侧手动校对题干"})
+                steps.append({"name": "文本识别", "status": "warn", "detail": "未识别到文字，请粘贴题干"})
             if not result["text"]:
                 result["warnings"].append("OCR 未读到文字：可手动粘贴题干，或换一张更清晰的照片")
 
@@ -190,9 +213,11 @@ def analyze(image_bytes: bytes | None, manual_text: str = "") -> dict:
             formula_lines = [ln for ln in result["text"].splitlines() if any(c in ln for c in "=^\\")]
             result["formulas"] = formula_lines[:4]
 
-    steps.append({
-        "name": "结构化解析",
-        "status": "ok" if result["text"] else "pending",
-        "detail": f"文本 {len(result['text'])} 字 · 公式 {len(result['formulas'])} 处",
-    })
+    steps.append(
+        {
+            "name": "结构化解析",
+            "status": "ok" if result["text"] else "pending",
+            "detail": f"文本 {len(result['text'])} 字 · 公式 {len(result['formulas'])} 处",
+        }
+    )
     return result

@@ -1,29 +1,16 @@
-# -*- coding: utf-8 -*-
-"""可解释根因溯源。
+"""路径强度、掌握缺口、深度与近期失误的启发式排序。归一化权重不作概率解释。"""
 
-模型：把先修关系视为「噪声与门」(noisy-AND) 约束——若后继知识点出错，
-则在先修节点掌握度不足的前提下，错误更可能由先修节点传导而来。
-对每条候选根因 r 计算：
-
-    s(r) = (1 - mastery_r)^γ · Π(w_i) · λ^depth · δ(type) · (1 + ρ·recent_errors)
-
-其中 Π(w_i) 为路径依赖强度乘积，λ 为层级衰减，δ 为错因类型先验，
-ρ 为近期重复出错加权。最后用 softmax 归一化为置信度，
-并把得分最高的路径渲染成可读溯源链。
-
-理论来源：贝叶斯知识追踪 (Corbett & Anderson, 1995)、DINA/噪声与门
-认知诊断模型 (Junker & Sijtsma, 2001)、学生模型贝叶斯网络
-(Conati et al., 1997)。
-"""
 from __future__ import annotations
 
 import json
 import math
 import sqlite3
+from datetime import datetime, timedelta
 
-from .config import (TRACE_DEPTH_DECAY, TRACE_DIRECT_DISCOUNT, TRACE_TOP_K)
-from .db import USER_ID, mastery_map, now_str
+from .config import TRACE_TOP_K
+from .db import USER_ID, get_preferences, interval_for, mastery_map, now_str
 from .kg import KnowledgeGraph
+from .personal import parameters
 
 # 不同错因类型对「根因深度」的先验
 TYPE_PRIOR = {
@@ -37,11 +24,12 @@ TYPE_PRIOR = {
 DEFAULT_PRIOR = {"depth_lambda": 0.85, "self_discount": 0.85}
 
 
-def _recent_error_count(conn: sqlite3.Connection, kp_id: str, days: int = 30,
-                        user_id: str = USER_ID) -> int:
+def _recent_error_count(conn: sqlite3.Connection, kp_id: str, days: int = 30, user_id: str = USER_ID) -> int:
     row = conn.execute(
         "SELECT COUNT(*) AS n FROM reviews WHERE user_id=? AND kp_id=? AND correct=0 "
-        "AND datetime(ts) >= datetime('now', ?)", (user_id, kp_id, f"-{days} day")).fetchone()
+        "AND datetime(ts) >= datetime('now','localtime', ?)",
+        (user_id, kp_id, f"-{days} day"),
+    ).fetchone()
     return int(row["n"]) if row else 0
 
 
@@ -54,14 +42,21 @@ def _softmax(values: list[float], temperature: float = 0.12) -> list[float]:
     return [e / total for e in exps]
 
 
-def infer(conn: sqlite3.Connection, kg: KnowledgeGraph, kp_ids: list[str],
-          error_type: str = "程序性错误", user_id: str = USER_ID,
-          question_id: str | None = None, save: bool = False,
-          mastery_override: dict[str, float] | None = None) -> dict:
+def _one(
+    conn: sqlite3.Connection,
+    kg: KnowledgeGraph,
+    kp_ids: list[str],
+    error_type: str = "程序性错误",
+    user_id: str = USER_ID,
+    question_id: str | None = None,
+    save: bool = False,
+    mastery_override: dict[str, float] | None = None,
+) -> dict:
     kp_ids = [k for k in dict.fromkeys(kp_ids) if kg.has(k)]
     if not kp_ids:
         return {"error": "empty_kp"}
 
+    gate = get_preferences(conn)["gate"]
     primary = kp_ids[0]
     prior = TYPE_PRIOR.get(error_type, DEFAULT_PRIOR)
     m_map = mastery_map(conn, user_id)
@@ -76,13 +71,18 @@ def infer(conn: sqlite3.Connection, kg: KnowledgeGraph, kp_ids: list[str],
 
     # 直接知识点
     candidates[primary] = {
-        "id": primary, "path": [primary], "path_weight": 1.0, "depth": 0,
+        "id": primary,
+        "path": [primary],
+        "path_weight": 1.0,
+        "depth": 0,
         "mastery": _m(primary),
     }
     # 祖先路径（含多跳）
     for anc, info in kg.ancestor_paths(primary, max_depth=4).items():
         candidates[anc] = {
-            "id": anc, "path": info["path"], "path_weight": info["weight"],
+            "id": anc,
+            "path": info["path"],
+            "path_weight": info["weight"],
             "depth": info["depth"],
             "mastery": _m(anc),
         }
@@ -95,9 +95,16 @@ def infer(conn: sqlite3.Connection, kg: KnowledgeGraph, kp_ids: list[str],
         self_discount = prior["self_discount"] if c["depth"] == 0 else 1.0
         errors = 0 if override else _recent_error_count(conn, cid, user_id=user_id)
         recent = 1.0 + 0.18 * min(errors, 4)
-        score = (deficit ** 0.8) * (c["path_weight"] ** 0.8) * depth_factor * self_discount * recent
-        scored.append({**c, "deficit": round(deficit, 4), "score": score,
-                       "recent_errors": errors, "depth_factor": round(depth_factor, 3)})
+        score = (deficit**0.8) * (c["path_weight"] ** 0.8) * depth_factor * self_discount * recent
+        scored.append(
+            {
+                **c,
+                "deficit": round(deficit, 4),
+                "score": score,
+                "recent_errors": errors,
+                "depth_factor": round(depth_factor, 3),
+            }
+        )
 
     scored.sort(key=lambda x: -x["score"])
     probs = _softmax([s["score"] for s in scored])
@@ -108,17 +115,22 @@ def infer(conn: sqlite3.Connection, kg: KnowledgeGraph, kp_ids: list[str],
     # 若最高分就是本题知识点，说明先修链条上没有更可疑的节点
     # 展示前 K 个候选（含直接知识点）
     alternatives = []
-    for s in scored[1:TRACE_TOP_K + 1]:
+    for s in scored[1 : TRACE_TOP_K + 1]:
         node = kg.node(s["id"])
-        alternatives.append({
-            "id": s["id"], "name": node["name"], "mastery": round(s["mastery"], 3),
-            "score": round(s["score"], 4), "confidence": s["confidence"],
-            "depth": s["depth"],
-        })
+        alternatives.append(
+            {
+                "id": s["id"],
+                "name": node["name"],
+                "mastery": round(s["mastery"], 3),
+                "score": round(s["score"], 4),
+                "confidence": s["confidence"],
+                "depth": s["depth"],
+            }
+        )
 
     # 构建「补漏起点 -> ... -> 错题关联点」的完整链。
-    # 两阶段：① 噪声与门打分定位「主导缺陷」；② 沿强依赖边继续上溯，
-    # 找到学生真正应该开始补的起点（可执行的教学行动）。
+    # 两阶段：① 启发式评分；② 沿强依赖边继续上溯，
+    # 找出先修未达标的更早环节。
     path = list(reversed(top["path"])) if top["depth"] > 0 else [primary]
     start = path[0]
     added = 0
@@ -128,7 +140,7 @@ def infer(conn: sqlite3.Connection, kg: KnowledgeGraph, kp_ids: list[str],
             if parent in path or w < 0.5:
                 continue
             pm = _m(parent)
-            if pm < 0.6:
+            if pm < gate:
                 weak_parents.append((parent, w, 1.0 - pm))
         if not weak_parents:
             break
@@ -150,11 +162,17 @@ def infer(conn: sqlite3.Connection, kg: KnowledgeGraph, kp_ids: list[str],
             role = "start"
         else:
             role = "mid"
-        chain.append({
-            "kp": nid, "name": node["name"], "subject": node["subject"],
-            "mastery": round(m, 3), "deficit": round(1 - m, 3),
-            "edge_weight": round(edge_w, 3), "role": role,
-        })
+        chain.append(
+            {
+                "kp": nid,
+                "name": node["name"],
+                "subject": node["subject"],
+                "mastery": round(m, 3),
+                "deficit": round(1 - m, 3),
+                "edge_weight": round(edge_w, 3),
+                "role": role,
+            }
+        )
 
     start_node = kg.node(path[0])
     steps = _render_steps(kg, chain, top, error_type, primary)
@@ -171,7 +189,6 @@ def infer(conn: sqlite3.Connection, kg: KnowledgeGraph, kp_ids: list[str],
         "start_name": start_node["name"],
         "start_mastery": round(_m(path[0]), 3),
         "confidence": top["confidence"],
-        "confidence_note": "softmax 相对分，未经真实数据校准，不等同于概率",
         "score": round(top["score"], 4),
         "depth": top["depth"],
         "error_type": error_type,
@@ -180,7 +197,14 @@ def infer(conn: sqlite3.Connection, kg: KnowledgeGraph, kp_ids: list[str],
         "steps": steps,
         "alternatives": alternatives,
         "action": action,
-        "engine": "noisy-and-bkt",
+        "engine": "path-ranking",
+        "confidence_note": "softmax 相对分，未经真实数据校准，不等同于概率",
+        "score_kind": "启发式排序权重，未经概率校准",
+        "factors": {k: top[k] for k in ("deficit", "path_weight", "depth_factor", "recent_errors")},
+        "self_discount": prior["self_discount"] if not top["depth"] else 1.0,
+        "weights": [
+            {"id": r["id"], "score": round(r["score"], 6), "weight": r["confidence"]} for r in scored
+        ],
         "question_id": question_id,
         "created_at": now_str(),
     }
@@ -189,51 +213,58 @@ def infer(conn: sqlite3.Connection, kg: KnowledgeGraph, kp_ids: list[str],
         conn.execute(
             "INSERT INTO traces(user_id,question_id,target_kp,root_cause,chain,confidence,"
             "engine,created_at) VALUES(?,?,?,?,?,?,?,?)",
-            (user_id, question_id, primary, top["id"], json.dumps(result["chain"], ensure_ascii=False),
-             result["confidence"], result["engine"], result["created_at"]),
+            (
+                user_id,
+                question_id,
+                primary,
+                top["id"],
+                json.dumps(result["chain"], ensure_ascii=False),
+                result["confidence"],
+                result["engine"],
+                result["created_at"],
+            ),
         )
-        conn.commit()
     return result
 
 
-def _render_steps(kg: KnowledgeGraph, chain: list[dict], top: dict,
-                  error_type: str, primary: str) -> list[str]:
-    steps: list[str] = []
-    steps.append(f"① 这道题对应「{kg.name(primary)}」，错因类型是「{error_type}」。")
-    if top["depth"] == 0:
-        steps.append(f"② 向上检查了先修知识，没有发现更薄弱的环节，问题主要出在「{kg.name(primary)}」本身。")
-    else:
-        steps.append(
-            f"② 向上检查先修知识，最需要补的是「{kg.name(top['id'])}」（掌握度 {top['mastery']:.0%}）。")
-        for item in chain:
-            if item["role"] == "start":
-                steps.append(
-                    f"③ 再往前追溯，发现「{item['name']}」是更早的起点（掌握度 {item['mastery']:.0%}）。")
-            elif item["role"] == "mid":
-                steps.append(
-                    f"   └ 中间还要经过「{item['name']}」（掌握度 {item['mastery']:.0%}）。")
-            elif item["role"] == "target":
-                steps.append(
-                    f"④ 最终在「{item['name']}」失分，建议按上面的顺序逐级补。")
-    return steps
+def infer(
+    conn,
+    kg,
+    kp_ids,
+    error_type="程序性错误",
+    user_id=USER_ID,
+    question_id=None,
+    save=False,
+    mastery_override=None,
+):
+    ids = list(dict.fromkeys(k for k in kp_ids if kg.has(k)))
+    if not ids:
+        return {"error": "empty_kp"}
+    branches = [
+        _one(conn, kg, [k], error_type, user_id, question_id, save, mastery_override)
+        for k in ids[:6]
+        if kg.node(k)["subject"] == kg.node(ids[0])["subject"]
+    ]
+    return {**branches[0], "branches": branches}
 
 
-def _action_text(kg: KnowledgeGraph, chain: list[dict], top: dict, primary: str) -> str:
-    if not chain:
-        return f"针对「{kg.name(primary)}」安排一次概念精讲 + 3 道变式题，48 小时内复盘。"
-    start = chain[0]
-    target = chain[-1]
-    if top["depth"] == 0 and len(chain) == 1:
-        return f"针对「{start['name']}」安排一次概念精讲 + 3 道变式题，48 小时内复盘。"
-    seq = " → ".join(c["name"] for c in chain)
-    if start["kp"] == top["id"]:
-        return f"先补「{start['name']}」（掌握度 {start['mastery']:.0%}），再按「{seq}」回归原题；达到 0.60 后再安排综合题。"
-    return (f"从「{start['name']}」（掌握度 {start['mastery']:.0%}）开始补漏，"
-            f"再沿「{seq}」逐步回归「{target['name']}」；每级先修达到 0.60 再进入下一级。")
+def _render_steps(
+    kg: KnowledgeGraph, chain: list[dict], top: dict, error_type: str, primary: str
+) -> list[str]:
+    return [
+        f"「{kg.name(primary)}」的错因标签为{error_type}。候选按掌握缺口、先修强度、深度和近期复习失误排序。"
+    ]
 
 
-def apply_error_evidence(conn: sqlite3.Connection, kg: KnowledgeGraph, trace: dict,
-                         user_id: str = USER_ID) -> dict:
+def _action_text(kg, chain, top, primary):
+    if len(chain) < 2:
+        return f"复查「{kg.name(primary)}」的解题步骤。"
+    return "建议复习顺序为 " + " → ".join(c["name"] for c in chain) + "。"
+
+
+def apply_error_evidence(
+    conn: sqlite3.Connection, kg: KnowledgeGraph, trace: dict, user_id: str = USER_ID
+) -> dict:
     """把一次真实错误作为证据回写掌握度（贝叶斯式下调）。
 
     直接知识点按 BKT 的「答错」似然更新；链上先修节点按路径强度折减，
@@ -242,8 +273,17 @@ def apply_error_evidence(conn: sqlite3.Connection, kg: KnowledgeGraph, trace: di
     from .scheduler import bkt_update
 
     m_map = mastery_map(conn, user_id)
+    par = parameters(conn)
     updated = {}
-    for i, item in enumerate(trace.get("chain", [])):
+    # 各条路径独立展示，共享先修点只使用一次最强证据。
+    effects = {}
+    for branch in trace.get("branches") or [trace]:
+        for i, item in enumerate(branch["chain"]):
+            direct = i == len(branch["chain"]) - 1
+            strength = 1 if direct else float(item.get("edge_weight", 1)) * (0.55 if i == 0 else 0.3)
+            if strength > effects.get(item["kp"], (0, None))[0]:
+                effects[item["kp"]] = (strength, item)
+    for strength, item in effects.values():
         kp_id = item["kp"]
         row = m_map.get(kp_id, {})
         p = float(row.get("p_mastery", 0.5))
@@ -251,39 +291,34 @@ def apply_error_evidence(conn: sqlite3.Connection, kg: KnowledgeGraph, trace: di
         d = float(row.get("difficulty", 5.0))
         reps = int(row.get("reps", 0))
         lapses = int(row.get("lapses", 0))
-        if i == len(trace.get("chain", [])) - 1:
-            p_new = bkt_update(p, correct=False)
+        if strength == 1:
+            p_new = bkt_update(p, correct=False, params=par, learning=False)
             s_new = max(0.6, s * 0.55)
             d_new = min(9.0, d + 0.55)
             lapses += 1
         else:
-            strength = float(item.get("edge_weight", 1.0)) * (0.55 if i == 0 else 0.3)
             p_new = p - (1.0 - p) * 0.10 * strength
             s_new = max(0.6, s * 0.85)
             d_new = d
         p_new = max(0.02, min(0.99, p_new))
-        next_review = _next_review_datetime(s_new)
+        next_review = datetime.now() + timedelta(days=interval_for(s_new * par["scale"], par["target"]))
         conn.execute(
             "INSERT INTO mastery(user_id,kp_id,p_mastery,stability,difficulty,last_review,"
             "next_review,reps,lapses) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,kp_id) "
             "DO UPDATE SET p_mastery=excluded.p_mastery, stability=excluded.stability,"
             " difficulty=excluded.difficulty, last_review=excluded.last_review,"
             " next_review=excluded.next_review, reps=excluded.reps, lapses=excluded.lapses",
-            (user_id, kp_id, p_new, s_new, d_new, now_str(),
-             next_review.strftime("%Y-%m-%d %H:%M:%S"), reps, lapses),
+            (
+                user_id,
+                kp_id,
+                p_new,
+                s_new,
+                d_new,
+                now_str(),
+                next_review.strftime("%Y-%m-%d %H:%M:%S"),
+                reps,
+                lapses,
+            ),
         )
         updated[kp_id] = {"before": round(p, 3), "after": round(p_new, 3)}
-    conn.commit()
     return updated
-
-
-def _next_review_datetime(stability: float):
-    from datetime import datetime, timedelta
-
-    from .db import interval_for
-
-    return datetime.now() + timedelta(days=interval_for(stability))
-
-
-
-

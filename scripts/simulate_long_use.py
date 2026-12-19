@@ -1,9 +1,5 @@
-# -*- coding: utf-8 -*-
-"""生成一个“使用了 30 天”的演示数据库，用于截图/展示长期使用效果。
+"""仅在独立目录构造 30 天的合成日志。"""
 
-警告：会重置 data/app.db。只用于演示数据准备。
-运行：D:\Anaconda3\python.exe scripts\simulate_long_use.py
-"""
 from __future__ import annotations
 
 import random
@@ -12,10 +8,25 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 
-from cuoti.core.db import USER_ID, get_conn, init_db, interval_for, now_str
+import os
+from pathlib import Path
+
+os.environ.update(
+    CUOTI_DATA_DIR=str(Path(__file__).resolve().parents[1] / "data" / "simulation"),
+    LLM_API_KEY="",
+    CUOTI_WEB_SEARCH="0",
+    CUOTI_SEED_HISTORY="0",
+)
+from cuoti.core.db import USER_ID, get_conn, init_db, interval_for
 from cuoti.core.kg import KnowledgeGraph
 from cuoti.core.plan import get_plan
-from cuoti.core.scheduler import bkt_update, fsrs_retrievability, fsrs_update, grade_review, initial_state
+from cuoti.core.scheduler import (
+    bkt_update,
+    fsrs_retrievability,
+    fsrs_update,
+    grade_review,
+    initial_state,
+)
 
 rng = random.Random(20261219)
 NOW = datetime.now()
@@ -39,8 +50,9 @@ active = list(dict.fromkeys(cs[:40] + math[:12] + phys[:8]))
 state = {}
 for kp in active:
     r = conn.execute(
-        "SELECT p_mastery, stability, difficulty, reps, lapses "
-        "FROM mastery WHERE user_id=? AND kp_id=?", (USER_ID, kp)).fetchone()
+        "SELECT p_mastery, stability, difficulty, reps, lapses FROM mastery WHERE user_id=? AND kp_id=?",
+        (USER_ID, kp),
+    ).fetchone()
     state[kp] = {
         "p": float(r["p_mastery"]) if r else 0.5,
         "S": float(r["stability"]) if r else 1.0,
@@ -53,17 +65,16 @@ for kp in active:
 
 reviewed_today = set()
 total_reviews = 0
-for offset in range(-DAYS, 1):
+for offset in range(1 - DAYS, 1):
     day = TODAY + timedelta(days=offset)
-    due = [kp for kp, st in state.items()
-           if st["last"] is None or st["next"] <= day]
+    due = [kp for kp, st in state.items() if st["last"] is None or st["next"] <= day]
     due.sort(key=lambda kp: (state[kp]["next"], state[kp]["p"]))
     # 每天保证至少 2 条，最多 5 条，避免数据集过度膨胀
     chosen = due[:5]
     if len(chosen) < 2:
         rest = [kp for kp in active if kp not in chosen and state[kp]["last"] != day]
         rest.sort(key=lambda kp: (state[kp]["last"] or day - timedelta(days=90), state[kp]["p"]))
-        chosen += rest[:2 - len(chosen)]
+        chosen += rest[: 2 - len(chosen)]
     for kp in chosen:
         st = state[kp]
         elapsed = (day - st["last"]).days if st["last"] else 0
@@ -84,19 +95,45 @@ for offset in range(-DAYS, 1):
         conn.execute(
             "INSERT INTO reviews(user_id,question_id,kp_id,ts,grade,correct,r_before,"
             "stability_after,interval_days,source) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (USER_ID, None, kp, ts, grade, 1 if grade >= 2 else 0,
-             round(r_before, 3), round(s_after, 2), round(interval, 1), "sim-long"))
+            (
+                USER_ID,
+                None,
+                kp,
+                ts,
+                grade,
+                1 if grade >= 2 else 0,
+                round(r_before, 3),
+                round(s_after, 2),
+                round(interval, 1),
+                "sim-long",
+            ),
+        )
         conn.execute(
             "INSERT INTO mastery(user_id,kp_id,p_mastery,stability,difficulty,last_review,next_review,"
             "reps,lapses) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,kp_id) DO UPDATE SET "
             "p_mastery=excluded.p_mastery, stability=excluded.stability, difficulty=excluded.difficulty,"
             " last_review=excluded.last_review, next_review=excluded.next_review, reps=excluded.reps, lapses=excluded.lapses",
-            (USER_ID, kp, p_after, s_after, d_after, ts,
-             next_day.strftime("%Y-%m-%d 20:00:00"), st["reps"] + 1,
-             st["lapses"] + (1 if grade == 1 else 0)),
+            (
+                USER_ID,
+                kp,
+                p_after,
+                s_after,
+                d_after,
+                ts,
+                next_day.strftime("%Y-%m-%d 20:00:00"),
+                st["reps"] + 1,
+                st["lapses"] + (1 if grade == 1 else 0),
+            ),
         )
-        st.update(p=p_after, S=s_after, D=d_after, last=day, next=next_day,
-                  reps=st["reps"] + 1, lapses=st["lapses"] + (1 if grade == 1 else 0))
+        st.update(
+            p=p_after,
+            S=s_after,
+            D=d_after,
+            last=day,
+            next=next_day,
+            reps=st["reps"] + 1,
+            lapses=st["lapses"] + (1 if grade == 1 else 0),
+        )
         total_reviews += 1
         reviewed_today.add(kp)
 
@@ -107,11 +144,15 @@ plan = get_plan(conn, kg, subject="计算机408", max_questions=4)
 for task in plan.get("tasks", [])[:2]:
     grade_review(conn, kg, task["kp_id"], 3, question_id=task.get("question_id"))
 
+conn.execute("DELETE FROM evidence")
 conn.commit()
-m = conn.execute("SELECT AVG(p_mastery) AS p, SUM(p_mastery < 0.6) AS weak FROM mastery WHERE user_id=?", (USER_ID,)).fetchone()
+m = conn.execute(
+    "SELECT AVG(p_mastery) AS p, SUM(p_mastery < 0.6) AS weak FROM mastery WHERE user_id=?", (USER_ID,)
+).fetchone()
 week = conn.execute(
     "SELECT COUNT(*) AS n, AVG(correct) AS acc FROM reviews WHERE user_id=? AND datetime(ts)>=datetime('now','-7 day')",
-    (USER_ID,)).fetchone()
+    (USER_ID,),
+).fetchone()
 dates = {r[0] for r in conn.execute("SELECT DISTINCT date(ts) FROM reviews WHERE user_id=?", (USER_ID,))}
 streak, d = 0, TODAY
 while d.strftime("%Y-%m-%d") in dates:

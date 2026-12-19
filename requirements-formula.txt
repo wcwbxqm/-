@@ -1,0 +1,5 @@
+rapid-latex-ocr==0.0.9
+
+# rapid-latex-ocr 0.0.9 imports requests at runtime.
+requests>=2.32.4,<3
+tokenizers==0.23.3

@@ -1,9 +1,5 @@
-# -*- coding: utf-8 -*-
-"""生成离线演示用的「错题照片」。
+"""绘制文字 OCR 测试样图，不嵌入识别结果。"""
 
-图片本身内嵌 OCR 结果（PNG tEXt 元数据），用于在没有 PaddleOCR 模型的环境中
-演示「拍照 -> 识别 -> 结构化理解」的完整链路；真实部署时替换为 PaddleOCR 即可。
-"""
 from __future__ import annotations
 
 import json
@@ -11,7 +7,7 @@ import random
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, PngImagePlugin
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 BASE = Path(__file__).resolve().parents[1]
 OUT = BASE / "data" / "demo_images"
@@ -130,8 +126,7 @@ def make_paper(demo: dict, seed: int) -> Path:
     for line in demo["lines"]:
         for seg in wrap(draw, line, body_font, W - 180):
             # 轻微手写抖动
-            draw.text((92 + rng.randint(-1, 1), y + rng.randint(-1, 1)), seg,
-                      font=body_font, fill=ink)
+            draw.text((92 + rng.randint(-1, 1), y + rng.randint(-1, 1)), seg, font=body_font, fill=ink)
             y += 68
         y += 14
 
@@ -149,17 +144,8 @@ def make_paper(demo: dict, seed: int) -> Path:
     # 轻微模糊 + 噪点，模拟手机拍摄
     img = img.filter(ImageFilter.GaussianBlur(radius=0.35))
 
-    info = PngImagePlugin.PngInfo()
-    info.add_text("cuoti_ocr", json.dumps({
-        "text": demo["text"],
-        "formulas": demo["formulas"],
-        "confidence": demo["confidence"],
-        "engine": "PaddleOCR + LaTeX-OCR（离线演示）",
-    }, ensure_ascii=False))
-    info.add_text("Software", "CuotiTrace demo generator")
-
     path = OUT / f"{demo['name']}.png"
-    img.save(path, "PNG", pnginfo=info, optimize=True)
+    img.save(path, "PNG", optimize=True)
     return path
 
 
@@ -168,9 +154,8 @@ if __name__ == "__main__":
     manifest = []
     for i, demo in enumerate(DEMOS):
         p = make_paper(demo, seed=100 + i)
-        manifest.append({"file": p.name, "title": demo["title"], "subject": demo["subject"],
-                         "text": demo["text"]})
+        manifest.append(
+            {"file": p.name, "title": demo["title"], "subject": demo["subject"], "text": demo["text"]}
+        )
         print("generated", p)
-    (OUT / "manifest.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-
+    (OUT / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")

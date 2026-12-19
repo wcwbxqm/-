@@ -1,18 +1,29 @@
 # -*- coding: utf-8 -*-
 """SQLite 数据层：建表、播种、常用读写。"""
+
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .. import access
 from . import seed_kg
-from .config import DB_PATH, FSRS_DECAY, FSRS_FACTOR, REVIEW_TARGET
+from .config import DB_PATH, FSRS_DECAY, FSRS_FACTOR, PREREQ_GATE, REVIEW_TARGET
 from .embed import pack, vectorize
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS seen(subject TEXT, fingerprint TEXT, qid TEXT, PRIMARY KEY(subject,fingerprint));
+CREATE TABLE IF NOT EXISTS finished(day TEXT,qid TEXT,subject TEXT,payload TEXT,PRIMARY KEY(day,qid));
+CREATE TABLE IF NOT EXISTS evidence(id INTEGER PRIMARY KEY, kp TEXT, ts TEXT, p REAL, s REAL, days REAL, correct INTEGER);
+CREATE TABLE IF NOT EXISTS qterms(subject TEXT, term TEXT, qid TEXT, freq INTEGER, PRIMARY KEY(subject,term,qid)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_qterms_term ON qterms(term);
+CREATE TABLE IF NOT EXISTS generated(subject TEXT, fingerprint TEXT, stem TEXT, PRIMARY KEY(subject,fingerprint));
+CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY, subject TEXT, payload TEXT, ts TEXT);
+
 
 CREATE TABLE IF NOT EXISTS users(
   id TEXT PRIMARY KEY, name TEXT, grade TEXT, created_at TEXT);
@@ -57,6 +68,7 @@ CREATE TABLE IF NOT EXISTS plans(
   user_id TEXT NOT NULL, date TEXT NOT NULL, payload TEXT NOT NULL,
   created_at TEXT, PRIMARY KEY(user_id, date));
 
+CREATE INDEX IF NOT EXISTS idx_qsub ON questions(subject,kp_primary,difficulty);
 CREATE INDEX IF NOT EXISTS idx_q_created ON questions(created_at);
 CREATE INDEX IF NOT EXISTS idx_q_kp ON questions(kp_primary);
 CREATE INDEX IF NOT EXISTS idx_rv_ts ON reviews(ts);
@@ -67,8 +79,12 @@ USER_ID = "u1"
 USER_NAME = "刘同学"
 
 
+def db_file():
+    return access.directory(DB_PATH.parent) / DB_PATH.name
+
+
 def get_conn(db_path: Path | str | None = None) -> sqlite3.Connection:
-    conn = sqlite3.connect(str(db_path or DB_PATH), timeout=15, check_same_thread=False)
+    conn = sqlite3.connect(str(db_path or db_file()), timeout=8)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
@@ -106,7 +122,7 @@ def interval_for(stability: float, target: float = REVIEW_TARGET) -> float:
 
 # ---------------------------------------------------------------- 初始化
 def init_db(db_path: Path | str | None = None, reset: bool = False) -> None:
-    path = Path(db_path or DB_PATH)
+    path = Path(db_path or db_file())
     path.parent.mkdir(parents=True, exist_ok=True)
     if reset and path.exists():
         for suffix in ("", "-wal", "-shm"):
@@ -120,6 +136,14 @@ def init_db(db_path: Path | str | None = None, reset: bool = False) -> None:
         conn.execute("ALTER TABLE questions ADD COLUMN question_type TEXT DEFAULT '错题'")
     conn.commit()
     _seed(conn)
+    from .quality import index_question
+
+    if not conn.execute("SELECT 1 FROM settings WHERE k='index_v2'").fetchone():
+        for row in conn.execute("SELECT id,subject,stem FROM questions"):
+            index_question(conn, *row)
+        conn.execute("INSERT INTO settings VALUES('index_v2','1')")
+        conn.execute("DELETE FROM plans")
+        conn.commit()
     conn.close()
 
 
@@ -132,7 +156,7 @@ def _seed(conn: sqlite3.Connection) -> None:
     # 用户
     conn.execute(
         "INSERT OR REPLACE INTO users(id,name,grade,created_at) VALUES(?,?,?,?)",
-        (USER_ID, USER_NAME, "初三", now_str()),
+        (USER_ID, USER_NAME, "大学", now_str()),
     )
 
     # 知识点
@@ -155,14 +179,23 @@ def _seed(conn: sqlite3.Connection) -> None:
     for nid, *_rest in seed_kg.NODES:
         prior = seed_kg.MASTERY_SEED.get(nid)
         p0 = prior[0] if prior else (0.55 if nid in q_kp else 0.66)
-        # 未复习的知识点不假设已有 6 天记忆强度；用最小初始稳定性，避免首次
-        # “良好”评分后出现“记忆强度从 6 天降到 3.7 天”的反直觉结果。
+        stability, difficulty, last, due, reps, lapses = 1.0, 4.8, None, None, 0, 0
+        if prior and os.getenv("CUOTI_SEED_HISTORY") == "1":
+            _, stability, difficulty, days, reps, lapses = prior
+            if days is not None:
+                moment = now - timedelta(days=days)
+                last = moment.strftime("%Y-%m-%d %H:%M:%S")
+                due = (moment + timedelta(days=interval_for(stability))).strftime("%Y-%m-%d %H:%M:%S")
         conn.execute(
             "INSERT OR REPLACE INTO mastery(user_id,kp_id,p_mastery,stability,difficulty,"
             "last_review,next_review,reps,lapses) VALUES(?,?,?,?,?,?,?,?,?)",
-            (USER_ID, nid, p0, 1.0, 4.8, None, None, 0, 0),
+            (USER_ID, nid, p0, stability, difficulty, last, due, reps, lapses),
         )
 
+    conn.execute(
+        "INSERT OR REPLACE INTO settings VALUES('seed_mode',?)",
+        ("history" if os.getenv("CUOTI_SEED_HISTORY") == "1" else "prior",),
+    )
     # 种子错题
     for qid, subject, stem, formula, answer, kp, etype, ecause, diff, days_ago in seed_kg.QUESTIONS:
         plain, formulas = _stem_parts(stem)
@@ -172,9 +205,27 @@ def _seed(conn: sqlite3.Connection) -> None:
             "INSERT INTO questions(id,subject,stem,plain,formulas,answer,analysis,image_path,"
             "ocr_engine,ocr_confidence,kp_primary,kp_tags,error_type,error_cause,difficulty,"
             "source,engine,created_at,embedding) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (qid, subject, stem, plain, json.dumps([formula] if formula else formulas, ensure_ascii=False),
-             answer, "", "", "seed", 1.0, kp, json.dumps([kp], ensure_ascii=False),
-             etype, ecause, diff, "seed", "seed", created, pack(emb)),
+            (
+                qid,
+                subject,
+                stem,
+                plain,
+                json.dumps([formula] if formula else formulas, ensure_ascii=False),
+                answer,
+                "",
+                "",
+                "seed",
+                1.0,
+                kp,
+                json.dumps([kp], ensure_ascii=False),
+                etype,
+                ecause,
+                diff,
+                "seed",
+                "seed",
+                created,
+                pack(emb),
+            ),
         )
     conn.commit()
 
@@ -204,10 +255,17 @@ def get_question(conn: sqlite3.Connection, qid: str) -> dict | None:
     return q
 
 
-def list_questions(conn: sqlite3.Connection, limit: int = 100, subject: str | None = None,
-                   kp: str | None = None) -> list[dict]:
-    sql = "SELECT id,subject,stem,answer,kp_primary,kp_tags,error_type,error_cause,difficulty," \
-          "question_type,created_at,ocr_engine,ocr_confidence FROM questions"
+def list_questions(
+    conn: sqlite3.Connection,
+    limit: int = 100,
+    subject: str | None = None,
+    kp: str | None = None,
+    offset: int = 0,
+) -> list[dict]:
+    sql = (
+        "SELECT id,subject,stem,answer,kp_primary,kp_tags,error_type,error_cause,difficulty,"
+        "question_type,created_at,ocr_engine,ocr_confidence FROM questions"
+    )
     where, args = [], []
     if subject:
         where.append("subject=?")
@@ -217,8 +275,8 @@ def list_questions(conn: sqlite3.Connection, limit: int = 100, subject: str | No
         args.extend([kp, f'%"{kp}"%'])
     if where:
         sql += " WHERE " + " AND ".join(where)
-    sql += " ORDER BY datetime(created_at) DESC LIMIT ?"
-    args.append(limit)
+    sql += " ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?"
+    args.extend([limit, offset])
     out = []
     for r in conn.execute(sql, args):
         d = dict(r)
@@ -243,47 +301,80 @@ def get_kp(conn: sqlite3.Connection, kp_id: str) -> dict | None:
 
 
 def all_kps(conn: sqlite3.Connection) -> list[dict]:
-    return dicts(conn.execute("SELECT id,name,subject,stage,chapter,aliases,description,embedding"
-                              " FROM knowledge_points"))
+    return dicts(
+        conn.execute(
+            "SELECT id,name,subject,stage,chapter,aliases,description,embedding FROM knowledge_points"
+        )
+    )
 
 
-def record_review(conn: sqlite3.Connection, question_id: str | None, kp_id: str,
-                  grade: int, r_before: float, stability_after: float,
-                  interval: float, source: str = "manual", user_id: str = USER_ID) -> None:
+def record_review(
+    conn: sqlite3.Connection,
+    question_id: str | None,
+    kp_id: str,
+    grade: int,
+    r_before: float,
+    stability_after: float,
+    interval: float,
+    source: str = "manual",
+    user_id: str = USER_ID,
+) -> None:
     correct = 1 if grade >= 2 else 0
     conn.execute(
         "INSERT INTO reviews(user_id,question_id,kp_id,ts,grade,correct,r_before,"
         "stability_after,interval_days,source) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (user_id, question_id, kp_id, now_str(), grade, correct, round(r_before, 3),
-         round(stability_after, 2), round(interval, 1), source),
+        (
+            user_id,
+            question_id,
+            kp_id,
+            now_str(),
+            grade,
+            correct,
+            round(r_before, 3),
+            round(stability_after, 2),
+            round(interval, 1),
+            source,
+        ),
     )
-    conn.commit()
 
 
-def set_mastery(conn: sqlite3.Connection, kp_id: str, p: float, stability: float,
-                difficulty: float, next_review: datetime, reps: int, lapses: int,
-                user_id: str = USER_ID) -> None:
+def set_mastery(
+    conn: sqlite3.Connection,
+    kp_id: str,
+    p: float,
+    stability: float,
+    difficulty: float,
+    next_review: datetime,
+    reps: int,
+    lapses: int,
+    user_id: str = USER_ID,
+) -> None:
     conn.execute(
         "INSERT INTO mastery(user_id,kp_id,p_mastery,stability,difficulty,last_review,next_review,"
         "reps,lapses) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,kp_id) DO UPDATE SET "
         "p_mastery=excluded.p_mastery, stability=excluded.stability, difficulty=excluded.difficulty,"
         " last_review=excluded.last_review, next_review=excluded.next_review,"
         " reps=excluded.reps, lapses=excluded.lapses",
-        (user_id, kp_id, round(p, 4), round(stability, 3), round(difficulty, 3),
-         now_str(), next_review.strftime("%Y-%m-%d %H:%M:%S"), reps, lapses),
+        (
+            user_id,
+            kp_id,
+            round(p, 4),
+            round(stability, 3),
+            round(difficulty, 3),
+            now_str(),
+            next_review.strftime("%Y-%m-%d %H:%M:%S"),
+            reps,
+            lapses,
+        ),
     )
-
-
-
-
-
-
 
 
 DEFAULT_PREFERENCES = {
     "study_prompt": "",
     "plan_per_subject": 4,
     "focus": "均衡",
+    "retention": REVIEW_TARGET,
+    "gate": PREREQ_GATE,
 }
 
 
@@ -298,20 +389,39 @@ def get_preferences(conn: sqlite3.Connection) -> dict:
         out["plan_per_subject"] = 4
     out["study_prompt"] = str(out.get("study_prompt") or "")[:600]
     out["focus"] = str(out.get("focus") or "均衡")[:20]
+    for key in ("gate", "retention"):
+        out[key] = float(out[key])
     return out
 
 
 def save_preferences(conn: sqlite3.Connection, prefs: dict) -> dict:
     current = get_preferences(conn)
-    study_prompt = str(prefs.get("study_prompt") or "")[:600]
-    try:
-        per = max(1, min(12, int(prefs.get("plan_per_subject", current["plan_per_subject"]))))
-    except (TypeError, ValueError):
-        per = current["plan_per_subject"]
-    focus = str(prefs.get("focus") or current["focus"])[:20]
-    for key, value in (("study_prompt", study_prompt),
-                       ("plan_per_subject", str(per)),
-                       ("focus", focus)):
-        conn.execute("INSERT OR REPLACE INTO settings(k,v) VALUES(?,?)", (key, value))
-    conn.commit()
-    return {"study_prompt": study_prompt, "plan_per_subject": per, "focus": focus}
+    current.update({k: v for k, v in prefs.items() if k in current})
+    current["plan_per_subject"] = int(current["plan_per_subject"])
+    current["retention"] = float(current["retention"])
+    current["gate"] = float(current["gate"])
+    if (
+        not 1 <= current["plan_per_subject"] <= 12
+        or not 0.8 <= current["retention"] <= 0.97
+        or not 0.4 <= current["gate"] <= 0.9
+        or current["focus"] not in ("均衡", "基础巩固", "提高", "考试冲刺")
+        or not isinstance(current["study_prompt"], str)
+        or len(current["study_prompt"]) > 600
+    ):
+        raise ValueError("偏好参数超出范围")
+    with conn:
+        conn.executemany("INSERT OR REPLACE INTO settings(k,v) VALUES(?,?)", current.items())
+        from .personal import parameters
+
+        scale = parameters(conn)["scale"]
+        # 重新排期时沿用上次复习时间，已完成任务由日志恢复。
+        for row in conn.execute("SELECT * FROM mastery WHERE last_review IS NOT NULL"):
+            due = dt(row["last_review"]) + timedelta(
+                days=interval_for(row["stability"] * scale, current["retention"])
+            )
+            conn.execute(
+                "UPDATE mastery SET next_review=? WHERE user_id=? AND kp_id=?",
+                (due.strftime("%Y-%m-%d %H:%M:%S"), row["user_id"], row["kp_id"]),
+            )
+        conn.execute("DELETE FROM plans")
+    return current
