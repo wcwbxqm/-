@@ -439,6 +439,10 @@ class Handler(BaseHTTPRequestHandler):
                 limit = int((qs.get("limit") or ["100"])[0])
                 subject = (qs.get("subject") or [None])[0]
                 kp = (qs.get("kp") or [None])[0]
+                q = (qs.get("q") or [""])[0].strip()
+                if q:
+                    items = index.search_questions(q, top_k=min(limit, 50))
+                    return self.json({"items": items, "total": len(items)})
                 items = list_questions(conn, limit=limit, subject=subject, kp=kp)
                 for it in items:
                     it["kp_name"] = kg.name(it["kp_primary"])
@@ -467,6 +471,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(_merge_plans(plans))
             if path == "/api/report/weekly":
                 rep = report.weekly(conn, kg)
+                try:
+                    week_key = str(rep.get("period") or rep.get("week_label") or "")
+                    conn.execute("DELETE FROM reports WHERE user_id=? AND week=?",
+                                 (USER_ID, week_key))
+                    conn.execute(
+                        "INSERT INTO reports(user_id,week,payload,created_at) VALUES(?,?,?,?)",
+                        (USER_ID, week_key, json.dumps(rep, ensure_ascii=False), now_str()))
+                    conn.commit()
+                except Exception:
+                    pass
                 if (qs.get("format") or [""])[0] == "md":
                     md = report.to_markdown(rep)
                     return self.text(md, 200, "text/markdown; charset=utf-8", {
