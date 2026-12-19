@@ -20,6 +20,16 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+"%PY%" -c "import torch,transformers,keyring,rapid_latex_ocr" >nul 2>nul
+if errorlevel 1 (
+  echo Optional BGE/formula/keyring dependencies are incomplete.
+  echo   BGE:     python -m pip install -r requirements-semantic.txt ^& python scripts/download_semantic_model.py
+  echo   Formula: python -m pip install -r requirements-formula.txt ^& python scripts/prepare_models.py
+  echo   Keyring: python -m pip install keyring
+  echo The app will still start and fall back to static vectors/text OCR where possible.
+)
+if not exist "data\models\bge-small-zh-v1.5\config.json" echo [optional] BGE model folder not found: data\models\bge-small-zh-v1.5
+if not exist "models\latex\decoder.onnx" echo [optional] Formula weights not found: models\latex
 echo http://127.0.0.1:8787
 echo Press Ctrl+C to stop.
 start "" cmd /c "timeout /t 3 >nul & start http://127.0.0.1:8787"

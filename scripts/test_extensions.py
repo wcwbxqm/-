@@ -54,6 +54,15 @@ def main():
     else:
         check("合成数据规模", False, "data/synthetic/meta.json 缺失")
 
+    check("旧语义缓存已清理", not (ROOT / "data" / "semantic_cache.npz").exists())
+    public = ROOT / "docs" / "公开题库自查.json"
+    try:
+        head = public.read_bytes()[:2]
+        json.loads(public.read_text(encoding="utf-8"))
+        check("公开题库自查 JSON 为 UTF-8", head not in (b"\xff\xfe", b"\xfe\xff"))
+    except Exception:
+        check("公开题库自查 JSON 为 UTF-8", False)
+
     zips = sorted((ROOT / "dist").glob("*.zip"),
                   key=lambda p: p.stat().st_mtime_ns, reverse=True)
     if zips:
