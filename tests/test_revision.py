@@ -472,7 +472,9 @@ class HttpTest(unittest.TestCase):
 
     def test_custom_and_answers(self):
         u = self.call("/api/capture", dict(text="递归", subject="算法研讨"))["understanding"]
-        self.assertEqual(u["knowledge_points"], [])
+        self.assertTrue(u["auto_supplemented"])
+        self.assertTrue(u["knowledge_points"])
+        self.assertEqual(u["knowledge_points"][0]["subject"], "算法研讨")
         body = dict(
             subject="算法研讨", stem="求该递归式的时间复杂度", question_type="普通题", custom_kp="递归式"
         )

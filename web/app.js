@@ -680,7 +680,9 @@ async function animateSteps(data) {
   if (u) {
     const kp = (u.knowledge_points || [])[0];
     setStep(3, 'ok', `${engineLabel(u.engine)} · 主知识点 ${kp ? kp.name : '未命中'}`);
-    setStep(4, 'ok', `匹配到 ${(u.knowledge_points || []).length} 个相关知识点`);
+    setStep(4, 'ok', u.auto_supplemented
+      ? `自动补充 ${(u.auto_created_points || []).length} 个知识点`
+      : `匹配到 ${(u.knowledge_points || []).length} 个相关知识点`);
   } else {
     setStep(3, 'warn', capture.steps?.at(-1)?.detail || '请检查图片');
     setStep(4, 'warn', '可在左侧补充题干');
@@ -700,6 +702,10 @@ function renderUnderstanding(data) {
   const subjectOptions = [...new Set([...(App.state?.subjects || []), '数学', '物理', u.subject])].filter(Boolean);
   const body = $('#resultBody');
   const warningLine = (cap.warnings||[]).map(msg=>`<div class="action-box">${esc(msg)}</div>`).join('');
+  const autoNames = (u.auto_created_points || []).map((k) => k.name).join('、');
+  const autoLine = u.auto_supplemented && autoNames
+    ? `<div class="action-box">系统已自动补充知识点：${esc(autoNames)}。可直接保存，也可在上方调整。</div>`
+    : '';
   body.innerHTML = `
     <div class="row wrap" style="margin-bottom:10px">
       <span class="pill cyan">${engineLabel(u.engine)}</span>
@@ -708,6 +714,7 @@ function renderUnderstanding(data) {
       ${(cap.warnings || []).map((w) => `<span class="pill amber">${esc(w)}</span>`).join('')}
     </div>
     ${warningLine}
+    ${autoLine}
     <div class="form">
       <div class="field"><label>学科</label>
         <div class="seg" id="subjectSeg">
@@ -738,8 +745,8 @@ function renderUnderstanding(data) {
           ${kps.map((k) => `<button class="kp-opt ${App.capture.selected.has(k.id) ? 'on' : ''}" data-id="${esc(k.id)}">
             ${esc(k.name)} <span class="conf">${Number(k.score || 0).toFixed(3)}</span></button>`).join('')}
         </div>
-        ${kps.length ? '' : '<div class="hint" style="color:var(--amber)">暂无匹配知识点</div>'}
-        <input type="text" id="customKp" placeholder="新知识点" style="margin-top:8px">
+        ${kps.length ? '' : '<div class="hint" style="color:var(--amber)">暂无匹配知识点；保存时系统自动补充</div>'}
+        <input type="text" id="customKp" placeholder="可选：覆盖自动知识点（留空由系统自动补充）" style="margin-top:8px">
       </div>
       <div class="field"><label>错因说明</label><textarea id="fCause">${esc(u.error_cause || '')}</textarea></div>
       <div class="field"><label>参考答案</label><input type="text" id="fAnswer" value="${esc(u.answer || '')}" placeholder="缺答案的题目暂不排入复习"></div>
@@ -769,14 +776,15 @@ function renderUnderstanding(data) {
 
 async function saveQuestion(u) {
   const btn = $('#saveQBtn');
-  const kpIds = Array.from(App.capture.selected);
+  let kpIds = Array.from(App.capture.selected);
   const customKp = $('#customKp').value.trim();
-  if (!kpIds.length && !customKp) { toast('请选择知识点，或填写新知识点', 'err'); return; }
   let subject = $('#subjectSeg button.on')?.dataset.v || u.subject;
   if (subject === '__custom') {
     subject = $('#customSubject').value.trim();
     if (!subject) { toast('请填写新科目名称', 'err'); return; }
   }
+  // 识别后切换了科目时，不把旧科目的知识点带过去；由后端按新科目自动补充。
+  if (subject !== u.subject) kpIds = [];
   const stem = $('#fStem').value.trim();
   if (!stem) { toast('题干不能为空', 'err'); return; }
   btn.disabled = true; btn.textContent = '保存中…';
@@ -1392,7 +1400,6 @@ function openImportBatch(items, filename, subject, qtype) {
       try {
         const cap = await api('/api/capture', { method: 'POST', body: { text: stem, subject } });
         const kps = (cap.understanding?.knowledge_points || []).slice(0, 1);
-        if (!kps.length) continue;
         const ansEl = $(`.import-answer[data-i="${i}"]`);
         await api('/api/questions', {
           method: 'POST',

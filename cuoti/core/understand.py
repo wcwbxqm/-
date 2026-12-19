@@ -285,13 +285,24 @@ def understand(
     known_subjects = {n.get("subject") for n in kg.nodes.values() if n.get("subject")}
     new_subject = bool(subject_hint and subject_hint not in known_subjects)
     cands = _filtered_candidates(kg, index, text, subject_hint)
+    auto_points = []
+    if not cands and subject_hint:
+        # 新课程或新题型没有候选时自动补充知识点，避免录入环节要求手工填写。
+        from . import webkb
+
+        auto_points = webkb.auto_supplement(conn, kg, subject_hint, text)
+        if auto_points:
+            conn.commit()
+            kg = KnowledgeGraph.load(conn)
+            cands = auto_points
+            new_subject = False
 
     if not cands:
         result = _offline(text, subject_hint, kg, index, m_map, formulas, cands=[], gate=gate)
         result["engine_note"] = (
-            "该科目还没有知识库，请填写新知识点后保存"
+            "该科目还没有知识库，自动补充失败，请稍后重试"
             if new_subject
-            else "该科目下没有匹配知识点，请补充或新建知识点"
+            else "该科目下没有匹配知识点，自动补充失败"
         )
         result["new_subject"] = new_subject
         return result
@@ -308,6 +319,12 @@ def understand(
             if normalized:
                 _, cue = _classify_error(text)
                 normalized["explain"].append(f"规则校验：错因线索 {cue}")
+                if auto_points:
+                    normalized["auto_created_points"] = [
+                        {"id": c["id"], "name": c["name"], "engine": c.get("auto_engine", "")}
+                        for c in auto_points
+                    ]
+                    normalized["auto_supplemented"] = True
                 return normalized
             err = "模型输出缺少有效知识点，已降级"
         except (llm.LLMError, ValueError):
@@ -318,4 +335,11 @@ def understand(
     result = _offline(text, subject_hint, kg, index, m_map, formulas, cands=cands, gate=gate)
     result["engine_note"] = err
     result["new_subject"] = new_subject
+    if auto_points:
+        result["auto_created_points"] = [
+            {"id": c["id"], "name": c["name"], "engine": c.get("auto_engine", "")}
+            for c in auto_points
+        ]
+        result["auto_supplemented"] = True
+        result["explain"].append("未命中现有点，已自动补充知识点：" + "、".join(c["name"] for c in auto_points))
     return result

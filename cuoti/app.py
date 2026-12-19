@@ -725,6 +725,9 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 from .core.question_gen import answer_question
 
+                if understanding.get("auto_supplemented"):
+                    invalidate()
+                    kg, index = get_ctx(conn)
                 primary = next((x["id"] for x in understanding["knowledge_points"]), None)
                 understanding["answer"] = (
                     quality.solve(text)
@@ -787,6 +790,7 @@ class Handler(BaseHTTPRequestHandler):
                     {"ok": True, "duplicate": True, "question": q, "trace": q["trace"], "mastery_updates": {}}
                 )
             kp_ids = list(dict.fromkeys(body.get("kp_ids") or []))
+            auto_created = False
             if any(not kg.has(k) or kg.node(k)["subject"] != subject for k in kp_ids) or len(kp_ids) > 6:
                 return self.json({"error": "知识点须属于当前科目，最多选择六个"}, 400)
             if custom_kp:
@@ -796,7 +800,13 @@ class Handler(BaseHTTPRequestHandler):
             if not kp_ids:
                 kp_ids = [c["id"] for c in index.search_kps(stem, 1, subject=subject)]
             if not kp_ids:
-                return self.json({"error": "未能关联知识点，请选择或填写知识点"}, 400)
+                auto = webkb.auto_supplement(conn, kg, subject, stem)
+                if auto:
+                    kp_ids = [c["id"] for c in auto]
+                    kg = KnowledgeGraph.load(conn)
+                    auto_created = True
+            if not kp_ids:
+                return self.json({"error": "未能关联知识点，自动补充失败，请稍后重试"}, 400)
             primary = kp_ids[0]
             plain, formulas = split_stem(stem)
             if body.get("formulas"):
@@ -869,7 +879,7 @@ class Handler(BaseHTTPRequestHandler):
             )
             updates = apply_error_evidence(conn, kg, t) if qtype == "错题" else {}
             conn.commit()
-            if custom_kp:
+            if custom_kp or auto_created:
                 invalidate()
                 kg, index = get_ctx(conn)
             detail = build_question_detail(conn, kg, index, qid)
