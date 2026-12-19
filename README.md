@@ -1,6 +1,6 @@
-# 错题溯源 · 自适应复习智能体
+# 错题溯源 · 自适应复习原型
 
-> 基于多模态错题理解与知识图谱溯源的自适应复习智能体 —— 中期原型 v1.0
+> 基于本地 OCR、知识点检索与先修图排期的错题复习原型 —— 最终版
 
 把「拍照 → 识别 → 理解 → 溯源 → 排期」串成一条闭环：不只记录错题，而是解释错因、定位薄弱先修，并按遗忘规律安排复习。
 
@@ -64,7 +64,7 @@ curl -X POST http://<教师机IP>:8788/api/ai/preferences \
   -d '{"plan_per_subject":3,"focus":"基础巩固","study_prompt":"优先概念理解，少做计算量大的题。"}'
 ```
 
-主应用的题目、文档、重置等 API 在 8788 上返回 404，不会暴露。可信局域网内可直接使用；若要更严格控制，在 `.env` 设置 `AI_API_TOKEN`，学生请求需带 `X-API-Key`。
+主应用的题目、文档、重置等 API 在 8788 上返回 404，不会暴露。AI API 默认不开放跨域，浏览器调用时需在 `.env` 配置 `AI_ALLOWED_ORIGINS`；建议同时设置 `AI_API_TOKEN`，学生请求需带 `X-API-Key`。
 
 Windows 防火墙只需放行 8788：
 
@@ -185,6 +185,7 @@ python scripts/selftest.py
 - 30 天使用状态截图：`docs/long_use_walkthrough/index.html` 与 `docs/long_use_walkthrough/long_use_flow.gif`
 - 长期模拟脚本：`python scripts/simulate_long_use.py`（会重置演示数据库 data/app.db）
 - 答辩口径：`docs/答辩口径.md`（技术分层、追问与避坑）
+- 局限与整改记录：`docs/局限与整改.md`（逐项标注已改/部分/未解决）
 - 离线评测：`data/results.json` + 页面「技术评测」
 - 旧版中期汇报 PPT 已归档到 `docs/archive/`
 

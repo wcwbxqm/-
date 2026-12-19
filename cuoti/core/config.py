@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """全局配置与路径。"""
 from __future__ import annotations
 
@@ -15,20 +15,20 @@ DB_PATH = DATA_DIR / "app.db"
 EMBED_DIM = 768
 RRF_K = 60.0
 
-# 排期参数
-REVIEW_TARGET = 0.90          # 目标记忆保留率
-FSRS_FACTOR = 19.0 / 81.0     # FSRS-4.5 衰减系数
+# 排期参数（可通过环境变量调整；默认值为固定启发式参数）
+REVIEW_TARGET = float(os.environ.get("REVIEW_TARGET", "0.90"))   # 目标记忆保留率
+FSRS_FACTOR = 19.0 / 81.0
 FSRS_DECAY = -0.5
 MIN_INTERVAL = 1.0
 MAX_INTERVAL = 180.0
 
-# BKT 参数（Corbett & Anderson, 1995）
-BKT_SLIP = 0.10
-BKT_GUESS = 0.20
-BKT_LEARN = 0.15
+# BKT 参数（Corbett & Anderson, 1995；可通过环境变量覆盖）
+BKT_SLIP = float(os.environ.get("BKT_SLIP", "0.10"))
+BKT_GUESS = float(os.environ.get("BKT_GUESS", "0.20"))
+BKT_LEARN = float(os.environ.get("BKT_LEARN", "0.15"))
 
 # 前置门控阈值
-PREREQ_GATE = 0.60
+PREREQ_GATE = float(os.environ.get("PREREQ_GATE", "0.60"))
 
 # 溯源参数
 TRACE_DEPTH_DECAY = 0.85       # 每上升一层的路径衰减

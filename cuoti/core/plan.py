@@ -13,7 +13,7 @@ import random
 import sqlite3
 from datetime import datetime
 
-from .db import USER_ID, mastery_map, now_str
+from .db import USER_ID, get_preferences, mastery_map, now_str
 from .kg import KnowledgeGraph
 from .question_gen import generate_question
 from .scheduler import due_items
@@ -62,11 +62,16 @@ def _questions_for(conn: sqlite3.Connection, kg: KnowledgeGraph, kp_id: str,
 
 
 def _pick(candidates: list[dict], mastery: float, used: set[str],
-          reviewed: set[str]) -> dict | None:
+          reviewed: set[str], focus: str = "均衡") -> dict | None:
     pool = [q for q in candidates if q["id"] not in used]
     if not pool:
         return None
     target = 0.35 if mastery < 0.4 else (0.62 if mastery < 0.6 else 0.72)
+    if focus == "基础巩固":
+        target -= 0.08
+    elif focus in ("提高", "考试冲刺"):
+        target += 0.08
+    target = max(0.2, min(0.85, target))
 
     def key(q: dict):
         done = 0 if q["id"] in reviewed else 1
@@ -150,6 +155,7 @@ def build_plan(conn: sqlite3.Connection, kg: KnowledgeGraph,
                user_id: str = USER_ID, max_questions: int = MAX_QUESTIONS,
                subject: str = "", variant: int = 0) -> dict:
     today = datetime.now().strftime("%Y-%m-%d")
+    focus = get_preferences(conn).get("focus", "均衡")
     due = due_items(conn, kg, user_id, limit=MAX_KPS, subject=subject)
     items = due.get("items", [])
     if variant:
@@ -165,7 +171,7 @@ def build_plan(conn: sqlite3.Connection, kg: KnowledgeGraph,
     def add(item: dict, source_kp: str, kind: str, reason: str) -> bool:
         if len(tasks) >= max_questions:
             return False
-        q = _pick(_questions_for(conn, kg, source_kp, subject, True), float(item["mastery"]), used, reviewed)
+        q = _pick(_questions_for(conn, kg, source_kp, subject, True), float(item["mastery"]), used, reviewed, focus)
         if q:
             used.add(q["id"])
             tasks.append(_task_from(q, kg, m_map, kind, reason, item.get("retrievability", 0.5)))

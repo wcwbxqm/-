@@ -27,6 +27,18 @@ def _token_ok(handler) -> bool:
     return got == token
 
 
+def _cors_origin(handler) -> str:
+    """默认不开放跨域；需要浏览器调用时在 AI_ALLOWED_ORIGINS 配置白名单。"""
+    raw = os.environ.get("AI_ALLOWED_ORIGINS", "").strip()
+    if not raw:
+        return ""
+    allowed = {p.strip() for p in raw.split(",") if p.strip()}
+    origin = handler.headers.get("Origin", "")
+    if "*" in allowed:
+        return "*"
+    return origin if origin in allowed else ""
+
+
 class AIHandler(BaseHTTPRequestHandler):
     server_version = "CuotiAI/1.0"
 
@@ -41,9 +53,12 @@ class AIHandler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-API-Key, Authorization")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        origin = _cors_origin(self)
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-API-Key, Authorization")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -116,6 +131,8 @@ def start_background(host: str = "0.0.0.0", port: int = 8788) -> ThreadingHTTPSe
     def run():
         server = ThreadingHTTPServer((host, port), AIHandler)
         print(f"AI API 已启动： http://{host}:{port}")
+        if host in ("0.0.0.0", "::") and not os.environ.get("AI_API_TOKEN", "").strip():
+            print("[AI API 警告] 当前监听局域网但未设置 AI_API_TOKEN；仅建议在受信网络使用。")
         if host in ("0.0.0.0", "::"):
             import socket
             try:

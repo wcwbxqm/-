@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """可解释根因溯源。
 
 模型：把先修关系视为「噪声与门」(noisy-AND) 约束——若后继知识点出错，
@@ -171,6 +171,7 @@ def infer(conn: sqlite3.Connection, kg: KnowledgeGraph, kp_ids: list[str],
         "start_name": start_node["name"],
         "start_mastery": round(_m(path[0]), 3),
         "confidence": top["confidence"],
+        "confidence_note": "softmax 相对分，未经真实数据校准，不等同于概率",
         "score": round(top["score"], 4),
         "depth": top["depth"],
         "error_type": error_type,
