@@ -1,4 +1,4 @@
-﻿# 错题溯源 · 自适应复习智能体
+# 错题溯源 · 自适应复习智能体
 
 > 基于多模态错题理解与知识图谱溯源的自适应复习智能体 —— 中期原型 v1.0
 
@@ -182,6 +182,8 @@ python scripts/selftest.py
 - 最终报告：`docs/最终报告.docx` / `docs/最终报告.pdf`
 - 演示脚本：`docs/演示脚本.md`
 - 复习流程截图：`docs/review_walkthrough/index.html` 与 `docs/review_walkthrough/review_flow.gif`
+- 30 天使用状态截图：`docs/long_use_walkthrough/index.html` 与 `docs/long_use_walkthrough/long_use_flow.gif`
+- 长期模拟脚本：`python scripts/simulate_long_use.py`（会重置演示数据库 data/app.db）
 - 答辩口径：`docs/答辩口径.md`（技术分层、追问与避坑）
 - 离线评测：`data/results.json` + 页面「技术评测」
 - 旧版中期汇报 PPT 已归档到 `docs/archive/`

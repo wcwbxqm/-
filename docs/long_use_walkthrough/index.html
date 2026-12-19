@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>错题溯源 · 30 天使用状态</title>
+  <style>
+    body { margin: 0; background: #0d1117; color: #d8dee9; font: 15px/1.7 "Microsoft YaHei", "Noto Sans SC", sans-serif; }
+    main { max-width: 1180px; margin: 0 auto; padding: 36px 24px 64px; }
+    h1 { font-size: 28px; margin: 0 0 6px; color: #f0f6fc; }
+    .sub { color: #8b949e; margin: 0 0 28px; }
+    .flow { display: grid; gap: 26px; }
+    .step { background: #161b22; border: 1px solid #30363d; border-radius: 10px; overflow: hidden; }
+    .step img { display: block; width: 100%; height: auto; border-bottom: 1px solid #30363d; }
+    .step-copy { padding: 18px 22px 20px; }
+    .step-copy h2 { margin: 0 0 8px; font-size: 18px; color: #f0f6fc; }
+    .step-copy p { margin: 0; color: #b1bac4; }
+    .tag { display: inline-block; padding: 2px 8px; margin-right: 8px; border: 1px solid #d29922; border-radius: 4px; color: #d29922; font-size: 12px; }
+    .note { margin-top: 26px; color: #8b949e; font-size: 13px; }
+    a { color: #58a6ff; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>错题溯源 · 30 天使用状态</h1>
+  <p class="sub">模拟 30 天、约 130 条复习记录的本地真实界面状态。<span class="tag">演示模拟数据</span></p>
+  <div class="flow">
+    <section class="step">
+      <img src="01_dashboard_30d.png" alt="30 天后的概览">
+      <div class="step-copy">
+        <h2>1. 概览：长期使用后的状态</h2>
+        <p>平均掌握度 79%，薄弱知识点 18 个；本周复习 31 次、正确率 87%；连续学习 31 天；今天 12 个任务已完成 2 个。遗忘曲线按已复习知识点的当前记忆状态预测。</p>
+      </div>
+    </section>
+    <section class="step">
+      <img src="02_report_30d.png" alt="诊断报告">
+      <div class="step-copy">
+        <h2>2. 诊断报告：从记录到行动</h2>
+        <p>报告显示本周复习 26 次、正确率 85%、薄弱点 18 个，并指出最需要处理的薄弱点及其先修根因；下方给出明日行动清单。</p>
+      </div>
+    </section>
+    <section class="step">
+      <img src="03_graph_30d.png" alt="计算机408图谱">
+      <div class="step-copy">
+        <h2>3. 知识图谱：掌握度分布</h2>
+        <p>计算机408 的 50 个知识点、62 条先修边。经过多轮复习后，节点颜色出现分化，系统能定位「内存管理」等薄弱点。</p>
+      </div>
+    </section>
+    <section class="step">
+      <img src="04_review_plan_30d.png" alt="当天复习计划">
+      <div class="step-copy">
+        <h2>4. 当天计划：正在进行</h2>
+        <p>计算机408 当天 4 题已完成 2 题；剩余题目可以继续做，已完成题目可以「再看一遍」。</p>
+      </div>
+    </section>
+  </div>
+  <p class="note">动态流程：<a href="long_use_flow.gif">long_use_flow.gif</a>。这些是模拟的演示数据，不代表真实学生效果；用于呈现界面在持续使用后的状态。</p>
+</main>
+</body>
+</html>
