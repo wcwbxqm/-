@@ -1,6 +1,24 @@
 # 在 VS Code 运行源码
 
-## Windows 10 / 11 · PowerShell
+## Conda 环境
+
+已安装 Anaconda 或 Miniconda 时，在 VS Code 打开包含 `app.py` 和 `requirements.txt` 的目录，在终端执行以下命令即可。下方的 venv 安装步骤可以跳过。
+
+```powershell
+conda create -n cuoti-trace python=3.12 pip -y
+conda activate cuoti-trace
+python -m pip install -r requirements.txt
+python -m pip check
+python app.py
+```
+
+浏览器访问 [http://127.0.0.1:8787](http://127.0.0.1:8787)。按 Ctrl+C 停止。下次启动只需激活 `cuoti-trace` 并执行 `python app.py`。VS Code 的“Python: Select Interpreter”选择 `cuoti-trace`。双击启动.bat 使用单独的 .venv 环境。
+
+若 PowerShell 无法激活环境，在 Anaconda Prompt 执行 `conda init powershell`，关闭并重新打开 VS Code 终端。也可在能调用 conda 的终端用 `conda run -n cuoti-trace python -m pip install -r requirements.txt` 和 `conda run --no-capture-output -n cuoti-trace python app.py`。
+
+在已激活的环境中执行 `python tests/defense_case.py` 可复算答辩案例。执行 `python -m unittest discover -s tests -v` 可运行全部开发自测。
+
+## Windows 10 / 11 · PowerShell 与 venv
 
 将源码 ZIP 完整解压。用 VS Code 的「文件 → 打开文件夹」打开包含 `app.py` 和 `requirements.txt` 的那一层。选择「终端 → 新建终端」，使用 PowerShell。
 
