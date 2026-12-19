@@ -23,6 +23,8 @@ FILES = [
     "docs/局限与整改.md",
     "docs/公开题库自查.json",
     "docs/合成数据说明.md",
+    "docs/检索消融.md",
+    "docs/答辩十问.md",
     "scripts/prepare_models.py",
     "scripts/download_semantic_model.py",
     "scripts/evaluate.py",
@@ -32,9 +34,11 @@ FILES = [
     "scripts/generate_synthetic_dataset.py",
     "scripts/evaluate_synthetic_dataset.py",
     "scripts/calibrate_trace_temperature.py",
+    "scripts/ablation_retrieval.py",
     "scripts/test_extensions.py",
     "tests/fixtures/fraction.png",
     "tests/test_revision.py",
+    "tests/test_auto_kp.py",
     "data/demo_images/q1_quadratic.png",
     "cuoti/resources/LICENSE.zh_vectors",
     "cuoti/resources/zh_vectors.npz",
@@ -43,6 +47,7 @@ FILES = [
 OPTIONAL_FILES = [
     "data/results.json",
     "data/trace_calibration.json",
+    "data/retrieval_ablation.json",
 ]
 MODULES = ["__init__", "app", "access", "ai_api", "bench"]
 CORE = [
