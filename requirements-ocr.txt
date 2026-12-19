@@ -1,0 +1,2 @@
+# 本地 CPU OCR（PP-OCR 的 ONNX 版本）
+rapidocr_onnxruntime>=1.4.4

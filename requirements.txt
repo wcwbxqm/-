@@ -1,0 +1,11 @@
+# 运行原型所需的最小依赖
+numpy>=1.26
+Pillow>=10.0
+
+# 仅生成 Word 中期报告时需要
+python-docx>=1.1
+
+# 可选：接入真实 OCR（体积较大，按需安装）
+# paddlepaddle>=2.6
+# paddleocr>=2.7
+# pix2tex>=0.1

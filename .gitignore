@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.env
+data/app.db
+data/app.db-wal
+data/app.db-shm
+data/uploads/
+data/chrome-profile/
+docs/page_*.png
+*.log

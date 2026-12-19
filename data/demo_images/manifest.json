@@ -1,0 +1,20 @@
+[
+  {
+    "file": "q1_quadratic.png",
+    "title": "数学 · 二次函数",
+    "subject": "数学",
+    "text": "已知二次函数 y=x²-4x+3，求它的顶点坐标及最小值。"
+  },
+  {
+    "file": "q2_factor.png",
+    "title": "数学 · 因式分解",
+    "subject": "数学",
+    "text": "把 x²-5x+6 分解因式，并说明所用的方法。"
+  },
+  {
+    "file": "q3_physics.png",
+    "title": "物理 · 牛顿运动定律",
+    "subject": "物理",
+    "text": "质量 m=2 kg 的物体放在水平面上，受到 F=10 N 的水平拉力，动摩擦因数 μ=0.2，求物体的加速度。（g 取 10 m/s²）"
+  }
+]

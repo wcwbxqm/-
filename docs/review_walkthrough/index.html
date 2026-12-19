@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>错题溯源 · 复习流程</title>
+  <style>
+    body { margin: 0; background: #0d1117; color: #d8dee9; font: 15px/1.7 "Microsoft YaHei", "Noto Sans SC", sans-serif; }
+    main { max-width: 1180px; margin: 0 auto; padding: 36px 24px 64px; }
+    h1 { font-size: 28px; margin: 0 0 6px; color: #f0f6fc; }
+    .sub { color: #8b949e; margin: 0 0 28px; }
+    .flow { display: grid; gap: 26px; }
+    .step { background: #161b22; border: 1px solid #30363d; border-radius: 10px; overflow: hidden; }
+    .step img { display: block; width: 100%; height: auto; border-bottom: 1px solid #30363d; }
+    .step-copy { padding: 18px 22px 20px; }
+    .step-copy h2 { margin: 0 0 8px; font-size: 18px; color: #f0f6fc; }
+    .step-copy p { margin: 0; color: #b1bac4; }
+    .tag { display: inline-block; padding: 2px 8px; margin-right: 8px; border: 1px solid #3fb950; border-radius: 4px; color: #3fb950; font-size: 12px; }
+    .note { margin-top: 26px; color: #8b949e; font-size: 13px; }
+    a { color: #58a6ff; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>错题溯源 · 复习流程</h1>
+  <p class="sub">本地真实界面录制：计算机408 题库 <span class="tag">170 道题</span> <span class="tag">408：132 道</span></p>
+
+  <div class="flow">
+    <section class="step">
+      <img src="01_review_plan.png" alt="复习计划">
+      <div class="step-copy">
+        <h2>1. 进入复习计划</h2>
+        <p>选择「计算机408」，当天生成 4 道题；任务标明知识点、学段与补漏/巩固类型。</p>
+      </div>
+    </section>
+    <section class="step">
+      <img src="02_question.png" alt="开始一道综合题">
+      <div class="step-copy">
+        <h2>2. 点「开始」，进入具体题目</h2>
+        <p>这里选中的是 Q139：顺序表删除的元素移动量与字节数计算，属于多步综合题。</p>
+      </div>
+    </section>
+    <section class="step">
+      <img src="03_answer.png" alt="查看参考答案">
+      <div class="step-copy">
+        <h2>3. 查看参考答案</h2>
+        <p>答案包含分步结果：999 个元素、3996 字节、平均 O(n)。</p>
+      </div>
+    </section>
+    <section class="step">
+      <img src="04_result.png" alt="评分反馈">
+      <div class="step-copy">
+        <h2>4. 按实际感受评分</h2>
+        <p>点击「良好」后，界面显示掌握度、记忆强度和下次复习时间的变化；这次掌握度 58% → 88%，记忆强度 3.71 天，下次复习 3.7 天后。</p>
+      </div>
+    </section>
+    <section class="step">
+      <img src="05_after_review.png" alt="完成后的计划">
+      <div class="step-copy">
+        <h2>5. 回到计划</h2>
+        <p>计划进度变为 1/4；已完成题目保留在当天清单中，可以点「再看一遍」。</p>
+      </div>
+    </section>
+  </div>
+
+  <p class="note">动态流程：<a href="review_flow.gif">review_flow.gif</a>。截图来自本地真实运行界面，数据在演示前已重置；本次模拟只完成了一道题。</p>
+</main>
+</body>
+</html>
