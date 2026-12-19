@@ -23,4 +23,7 @@ data/simulation/
 
 data/models/
 data/semantic_cache.npz
+data/synthetic/
+data/synthetic_results.json
+data/trace_calibration.json
 dist/

@@ -4,3 +4,4 @@ pydantic>=2.10,<3
 python-docx>=1.1
 pypdf>=6.1
 rapidocr-onnxruntime==1.4.4
+keyring>=24  # 可选：兼容旧版本 API Key 的系统凭据库；无则只用环境变量

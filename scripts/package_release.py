@@ -22,18 +22,27 @@ FILES = [
     "web/styles.css",
     "docs/局限与整改.md",
     "docs/公开题库自查.json",
+    "docs/合成数据说明.md",
     "scripts/prepare_models.py",
     "scripts/download_semantic_model.py",
     "scripts/evaluate.py",
     "scripts/selftest.py",
     "scripts/simulate_long_use.py",
     "scripts/package_release.py",
+    "scripts/generate_synthetic_dataset.py",
+    "scripts/evaluate_synthetic_dataset.py",
+    "scripts/calibrate_trace_temperature.py",
+    "scripts/test_extensions.py",
     "tests/fixtures/fraction.png",
     "tests/test_revision.py",
     "data/demo_images/q1_quadratic.png",
     "cuoti/resources/LICENSE.zh_vectors",
     "cuoti/resources/zh_vectors.npz",
     "cuoti/resources/README.md",
+]
+OPTIONAL_FILES = [
+    "data/results.json",
+    "data/trace_calibration.json",
 ]
 MODULES = ["__init__", "app", "access", "ai_api", "bench"]
 CORE = [
@@ -53,6 +62,7 @@ CORE = [
     "report",
     "retrieve",
     "scheduler",
+    "secret_store",
     "seed_cs",
     "seed_kg",
     "semantic",
@@ -70,6 +80,10 @@ def members():
         if not path.is_file() or path.resolve() != path:
             raise ValueError("缺失或链接文件 " + name)
         yield name
+    for name in OPTIONAL_FILES:
+        path = ROOT / name
+        if path.is_file() and path.resolve() == path:
+            yield name
 
 
 def main():

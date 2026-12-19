@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sqlite3
 from datetime import datetime, timedelta
+from pathlib import Path
 
-from .config import TRACE_TOP_K
+from .config import DATA_DIR, TRACE_TOP_K, TRACE_TEMPERATURE
 from .db import USER_ID, get_preferences, interval_for, mastery_map, now_str
 from .kg import KnowledgeGraph
 from .personal import parameters
@@ -40,6 +42,18 @@ def _softmax(values: list[float], temperature: float = 0.12) -> list[float]:
     exps = [math.exp((v - m) / max(temperature, 1e-6)) for v in values]
     total = sum(exps) or 1.0
     return [e / total for e in exps]
+
+
+def _temperature() -> float:
+    """读取合成数据温度校准文件；环境变量可覆盖；默认 0.12。"""
+    if os.environ.get("TRACE_TEMPERATURE"):
+        return TRACE_TEMPERATURE
+    try:
+        data = json.loads((Path(DATA_DIR) / "trace_calibration.json").read_text(encoding="utf-8"))
+        value = float(data.get("temperature", TRACE_TEMPERATURE))
+        return value if 0.01 <= value <= 2.0 else TRACE_TEMPERATURE
+    except Exception:
+        return TRACE_TEMPERATURE
 
 
 def _one(
@@ -107,7 +121,7 @@ def _one(
         )
 
     scored.sort(key=lambda x: -x["score"])
-    probs = _softmax([s["score"] for s in scored])
+    probs = _softmax([s["score"] for s in scored], temperature=_temperature())
     for s, p in zip(scored, probs):
         s["confidence"] = round(p, 4)
 
@@ -198,7 +212,7 @@ def _one(
         "alternatives": alternatives,
         "action": action,
         "engine": "path-ranking",
-        "confidence_note": "softmax 相对分，未经真实数据校准，不等同于概率",
+        "confidence_note": "softmax 相对分；温度参数仅在合成数据上校准，未经真实数据校准，不等同于真实概率",
         "score_kind": "启发式排序权重，未经概率校准",
         "factors": {k: top[k] for k in ("deficit", "path_weight", "depth_factor", "recent_errors")},
         "self_discount": prior["self_discount"] if not top["depth"] else 1.0,

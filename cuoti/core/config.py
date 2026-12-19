@@ -45,13 +45,24 @@ PREREQ_GATE = setting("PREREQ_GATE", 0.60, 0.4, 0.9)
 TRACE_DEPTH_DECAY = 0.85  # 每上升一层的路径衰减
 TRACE_DIRECT_DISCOUNT = 0.72  # 直接知识点自身的折扣（更强调根因）
 TRACE_TOP_K = 5
+TRACE_TEMPERATURE = float(os.environ.get("TRACE_TEMPERATURE", "0.12"))
 
 
 def llm_config() -> dict:
-    """大模型配置；兼容 OpenAI / DeepSeek 接口。"""
+    """大模型配置；兼容 OpenAI / DeepSeek 接口。
+
+    Key 优先级：进程/环境变量 > 系统凭据库（可选兼容旧版本；不读 .env 文件）。
+    """
+    api_key = os.environ.get("LLM_API_KEY", "").strip()
+    if not api_key:
+        try:
+            from .secret_store import get_llm_key
+            api_key = get_llm_key()
+        except Exception:
+            api_key = ""
     return {
         "base_url": os.environ.get("LLM_BASE_URL", "https://api.deepseek.com/v1").rstrip("/"),
-        "api_key": os.environ.get("LLM_API_KEY", ""),
+        "api_key": api_key,
         "model": os.environ.get("LLM_MODEL", "deepseek-chat"),
         "timeout": min(20, max(1, float(os.environ.get("LLM_TIMEOUT", "8")))),
     }

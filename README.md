@@ -60,6 +60,19 @@ python scripts/package_release.py
 
 前两项使用临时数据库。公式专项测试在没有权重时会跳过。第三项从 GitHub 获取固定版本的 CMMLU 题干并核对文件摘要。已有文件可用 `--cmmlu 路径` 指向其 `data/test` 目录。最后一项只打包可运行源码、自测和当前技术说明。
 
+## 大规模合成数据与温度校准
+
+`data/synthetic/` 是程序生成的合成数据集（约 20,000 条溯源案例、1,000 名合成学生、约 113,000 条复习事件、1,360 条查询），已被 `.gitignore` 排除，不进入发布包，也不是个人档案。
+
+```powershell
+python scripts/generate_synthetic_dataset.py
+python scripts/evaluate_synthetic_dataset.py
+python scripts/calibrate_trace_temperature.py
+python scripts/test_extensions.py
+```
+
+这些脚本和 `docs/合成数据说明.md` 会进入源码发布包；大体积合成数据不会。温度校准只对合成分布有效，`trace.py` 的 `confidence_note` 仍明确标注未经真实数据校准。系统凭据库只作为旧版本 API Key 的兼容回退，应用仍不读取 `.env` 文件。
+
 [逐项说明与验证范围](docs/局限与整改.md) · [公开题库检查结果](docs/公开题库自查.json)
 
 仓库此前的答辩材料、截图和 `data/results.json` 留作当时版本的记录。当前实现、启动方法与自查结果以本页和上述两份文件为准。`scripts/simulate_long_use.py` 只重建 `data/simulation` 中的合成日志。请勿把该目录当作个人档案。
