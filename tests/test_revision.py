@@ -666,6 +666,57 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(run["qid"], q["id"])
         self.assertEqual(run["phase"], "probe")
 
+    def test_extension_management_endpoints(self):
+        from cuoti.core import family_llm
+
+        spec = {
+            "subject": "接口测试学科",
+            "name": "接口测试题型",
+            "unit": "个",
+            "fields": ["数量"],
+            "default": [4],
+            "pools": [[2, 4, 6]],
+            "valid": "x1 >= 2",
+            "standard_name": "正确",
+            "standard": "x1 * 2",
+            "wrong": [
+                {"name": "错误A", "expression": "x1"},
+                {"name": "错误B", "expression": "x1 * 3"},
+            ],
+            "question": "有 {0} 个物品，结果是多少？",
+            "transfer": "另一组 {0} 个物品，结果是多少？",
+            "explain": "数量乘二得到结果。",
+            "constraint": "数量至少为 2",
+        }
+        conn = db.get_conn()
+        saved = None
+        try:
+            saved = family_llm.confirm(conn, {"spec": spec})
+            conn.commit()
+            listing = self.call("/api/diagnostics/families")["families"]
+            self.assertTrue(any(item["id"] == saved["id"] and item["version"] == 1 for item in listing))
+            self.call("/api/diagnostics/families/enabled", {"id": saved["id"], "enabled": False})
+            self.assertFalse(
+                any(t["id"] == saved["id"] for t in self.call("/api/diagnostics")["topics"])
+            )
+            updated = self.call(
+                "/api/diagnostics/families/update",
+                {"id": saved["id"], "spec": {**spec, "name": "接口测试题型（修订）"}},
+            )
+            self.assertEqual(updated["version"], 2)
+            self.call("/api/diagnostics/families/enabled", {"id": saved["id"], "enabled": True})
+            self.assertTrue(
+                any(t["id"] == saved["id"] for t in self.call("/api/diagnostics")["topics"])
+            )
+            self.assertIn("rubrics", self.call("/api/rubrics/management"))
+        finally:
+            if saved:
+                conn.execute("DELETE FROM llm_families WHERE id=?", (saved["id"],))
+                conn.execute("DELETE FROM llm_family_versions WHERE id=?", (saved["id"],))
+            conn.execute("DELETE FROM llm_cache")
+            conn.commit()
+            conn.close()
+
     def test_simulation_endpoint(self):
         path = "/api/questions/Q139/simulate"
         body = dict(kp_id="cs_ds_complexity", mastery=0.85)
