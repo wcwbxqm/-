@@ -140,6 +140,23 @@ class FamilyLifecycleTest(unittest.TestCase):
         self.assertEqual(run["changes"], ["数量从 4 改为 5"])
         self.assertIn("possibilities", run)
 
+    def test_match_question_to_dynamic_family(self):
+        saved = family_llm.confirm(self.conn, {"spec": SPEC})
+        self.conn.commit()
+        question = {"id": "Q9001", "subject": "测试学科", "stem": "4 个物品总价 20 元，平均每个多少元？"}
+        with (
+            patch.object(family_llm.llm, "status", return_value={"enabled": True}),
+            patch.object(
+                family_llm.llm,
+                "chat_json",
+                return_value={"topic": saved["id"], "params": [4, 20]},
+            ),
+        ):
+            match = family_llm.match_question(self.conn, question)
+        self.assertEqual(match["topic"], saved["id"])
+        self.assertEqual(match["params"], [4, 20])
+        self.assertEqual(match["name"], "平均数")
+
     def test_duplicate_name_rejected(self):
         first = family_llm.confirm(self.conn, {"spec": SPEC})
         self.conn.commit()

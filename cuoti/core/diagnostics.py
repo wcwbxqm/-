@@ -256,9 +256,12 @@ def start(conn, body):
         if not isinstance(qid, str):
             raise Invalid("题号无效。")
         q = get_question(conn, qid)
-        match = from_question(q) if q else None
-        if not match or topic != match["topic"] or match["params"] != x:
-            raise Invalid("题目条件已变化，请从题库重新打开，或作为独立练习提交。")
+        if topic in FAMILIES:
+            match = from_question(q) if q else None
+            if not match or topic != match["topic"] or match["params"] != x:
+                raise Invalid("题目条件已变化，请从题库重新打开，或作为独立练习提交。")
+        elif not q or q.get("subject") != f.subject:
+            raise Invalid("动态题型与题目的学科不一致，请重新匹配。")
     now = now_str()
     history = [_attempt(f, "initial", x, body.get("answer"), now)]
     uid = secrets.token_hex(16)

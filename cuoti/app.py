@@ -712,6 +712,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"error": f"模型调用失败：{exc}"}, 400)
             finally:
                 conn.close()
+        if path == "/api/diagnostics/match":
+            conn = get_conn()
+            try:
+                qid = str(body.get("qid") or "").strip()
+                q = get_question(conn, qid) if qid else None
+                if not q:
+                    return self.json({"error": "找不到题目。"}, 404)
+                return self.json(family_llm.match_question(conn, q))
+            except Invalid as exc:
+                return self.json({"error": str(exc)}, 400)
+            except llm.LLMError as exc:
+                return self.json({"error": f"模型调用失败：{exc}"}, 400)
+            finally:
+                conn.close()
         if path == "/api/diagnostics/families/propose":
             conn = get_conn()
             try:

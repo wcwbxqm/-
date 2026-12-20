@@ -331,8 +331,35 @@ async function renderDiagnostics(view) {
   ]);
   if (!root.isConnected) return;
   if (question && !question.diagnostic) {
-    root.innerHTML = empty('这道题暂时无法自动提取条件。<a href="#/diagnostics">手动选择题型</a>');
+    dxQuestionMatch(root, catalog, question);
     return;
   }
   dxStart(root, catalog, question?.diagnostic);
+}
+
+function dxQuestionMatch(root, catalog, question) {
+  root.innerHTML = `<div class="card">
+    <h3>这道题没有内置数值题型</h3>
+    <p class="dx-sub">可以在已确认的模型扩展题型中尝试匹配，匹配结果仍需核对题目条件和参数。</p>
+    <div class="dx-actions"><button type="button" id="dxMatch" class="btn primary">用模型匹配动态题型</button>
+      <a class="btn ghost" href="#/diagnostics">手动选择题型</a></div>
+    <p class="dx-error" role="alert"></p>
+  </div>`;
+  const button = $('#dxMatch', root);
+  button.onclick = async () => {
+    if (button.disabled) return;
+    const error = $('.dx-error', root);
+    error.textContent = '';
+    button.disabled = true;
+    button.textContent = '匹配中…';
+    try {
+      const result = await api('/api/diagnostics/match', {method: 'POST', body: {qid: question.id}});
+      if (!root.isConnected) return;
+      dxStart(root, catalog, {qid: question.id, topic: result.topic, params: result.params});
+    } catch (err) {
+      error.textContent = err.message;
+      button.disabled = false;
+      button.textContent = '用模型匹配动态题型';
+    }
+  };
 }
