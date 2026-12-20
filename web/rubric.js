@@ -21,8 +21,15 @@ function rbHistory(history) {
     <p>${esc(item.question)}</p>
     <blockquote>${esc(item.answer)}</blockquote>
     ${rbCriteria(item.judgment)}
+    ${rbReview(item.judgment)}
     <p class="rb-reason">模型理由：${esc(item.judgment.reason)}</p>
   </details>`).join('');
+}
+
+function rbReview(j) {
+  if (!j.double_checked) return '';
+  if (j.verdict === 'unclear') return '<p class="rb-note">复核：两次模型评分不一致或未形成可用结论，已标记为需人工复核。</p>';
+  return '<p class="rb-note">复核：两次独立模型评分结论一致。</p>';
 }
 
 function rbCriteria(j) {

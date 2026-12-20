@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import os
 import secrets
 from typing import Literal
 
@@ -53,6 +54,8 @@ class Judgment(BaseModel):
     misconception: str = ""
     reason: str = Field(min_length=1, max_length=500)
     criteria: list[CriterionResult] = Field(default_factory=list, max_length=8)
+    double_checked: bool = False
+    second_verdict: str = ""
 
 
 NOTE = "本页由模型评分，不是确定性错因判定；答案和评分要点需人工核对，评分结果不更新知识点掌握度。"
@@ -177,7 +180,41 @@ def _spec(conn, topic: str) -> RubricSpec:
         raise Invalid(f"文本题型不可用：{exc}") from None
 
 
-JUDGE_PROMPT_VERSION = "rubric-judge-v2"
+JUDGE_PROMPT_VERSION = "rubric-judge-v3"
+
+
+def _normalize_judgment(judgment: Judgment, spec: RubricSpec) -> Judgment:
+    names = {item.name for item in spec.misconceptions}
+    if judgment.verdict == "misconception":
+        if judgment.misconception not in names:
+            judgment = Judgment(
+                verdict="unclear",
+                misconception="",
+                reason="模型给出的误解名称不在本题型列表中。",
+                criteria=judgment.criteria,
+            )
+    elif judgment.verdict == "standard" and any(
+        item.status in ("missing", "unclear") for item in judgment.criteria
+    ):
+        judgment = judgment.model_copy(
+            update={
+                "verdict": "unclear",
+                "misconception": "",
+                "reason": "模型给出标准结论，但评分要点中有缺失或无法判断的项，已标记为需复核。",
+            }
+        )
+    else:
+        judgment = judgment.model_copy(update={"misconception": ""})
+    return judgment
+
+
+def _ask_judge(spec: RubricSpec, payload: dict, temperature: float = 0.0) -> Judgment:
+    raw = llm.chat_json(JUDGE_SYSTEM, json.dumps(payload, ensure_ascii=False), temperature=temperature)
+    try:
+        judgment = Judgment.model_validate(raw)
+    except ValidationError:
+        raise Invalid("模型评分格式无法解析，请重试。") from None
+    return _normalize_judgment(judgment, spec)
 
 
 def _judge(conn, spec: RubricSpec, question: str, answer: str) -> dict:
@@ -200,28 +237,26 @@ def _judge(conn, spec: RubricSpec, question: str, answer: str) -> dict:
             pass
     if not llm.status().get("enabled"):
         raise Invalid("当前未启用大模型，不能进行文本评分。")
-    raw = llm.chat_json(JUDGE_SYSTEM, json.dumps(payload, ensure_ascii=False), temperature=0.0)
-    try:
-        judgment = Judgment.model_validate(raw)
-    except ValidationError as exc:
-        raise Invalid("模型评分格式无法解析，请重试。") from None
-    names = {item.name for item in spec.misconceptions}
-    if judgment.verdict == "misconception":
-        if judgment.misconception not in names:
-            judgment = Judgment(verdict="unclear", misconception="", reason="模型给出的误解名称不在本题型列表中。")
-    elif judgment.verdict == "standard" and any(
-        item.status in ("missing", "unclear") for item in judgment.criteria
-    ):
-        judgment = judgment.model_copy(
-            update={
-                "verdict": "unclear",
-                "misconception": "",
-                "reason": "模型给出标准结论，但评分要点中有缺失或无法判断的项，已标记为需复核。",
-            }
-        )
-    else:
-        judgment = judgment.model_copy(update={"misconception": ""})
-    result = judgment.model_dump()
+    first = _ask_judge(spec, payload)
+    if os.environ.get("RUBRIC_DOUBLE_CHECK", "1") != "0" and first.verdict != "unclear":
+        try:
+            second = _ask_judge(spec, payload, temperature=0.15)
+        except llm.LLMError:
+            second = None
+            first = first.model_copy(update={"reason": first.reason + "（第二次复核调用失败，仅采用第一次评分。）"})
+        if second is not None:
+            if (first.verdict, first.misconception) == (second.verdict, second.misconception):
+                first = first.model_copy(update={"double_checked": True, "second_verdict": second.verdict})
+            else:
+                first = Judgment(
+                    verdict="unclear",
+                    misconception="",
+                    reason="两次独立模型评分结论不一致，已标记为需人工复核。",
+                    criteria=first.criteria,
+                    double_checked=True,
+                    second_verdict=second.verdict,
+                )
+    result = first.model_dump()
     llm_cache.put(conn, cache_key, result)
     return result
 

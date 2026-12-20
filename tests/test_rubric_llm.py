@@ -57,7 +57,7 @@ class RubricFlowTest(unittest.TestCase):
         transfer = {"verdict": "standard", "misconception": "", "reason": "给出了多线程共享地址空间的理由。"}
         with (
             patch.object(rubric_llm.llm, "status", return_value={"enabled": True}),
-            patch.object(rubric_llm.llm, "chat_json", side_effect=[initial, contrast, transfer]),
+            patch.object(rubric_llm.llm, "chat_json", side_effect=[initial, initial, contrast, contrast, transfer, transfer]),
         ):
             run = rubric_llm.start(self.conn, {"topic": saved["id"], "answer": "线程有独立地址空间。"})
             self.assertEqual(run["phase"], "contrast")
@@ -143,6 +143,21 @@ class RubricFlowTest(unittest.TestCase):
         ):
             run = rubric_llm.start(self.conn, {"topic": saved["id"], "answer": "线程是调度单位。"})
         self.assertEqual(run["history"][0]["judgment"]["verdict"], "unclear")
+
+    def test_disagreement_between_two_passes_is_unclear(self):
+        spec = rubric_llm.RubricSpec.model_validate(SPEC)
+        saved = rubric_llm.confirm(self.conn, {"spec": spec.model_dump()})
+        self.conn.commit()
+        first = {"verdict": "misconception", "misconception": "线程拥有独立地址空间", "reason": "第一次认为符合误解。"}
+        second = {"verdict": "standard", "misconception": "", "reason": "第二次认为符合标准。"}
+        with (
+            patch.object(rubric_llm.llm, "status", return_value={"enabled": True, "model": "test"}),
+            patch.object(rubric_llm.llm, "chat_json", side_effect=[first, second]),
+        ):
+            run = rubric_llm.start(self.conn, {"topic": saved["id"], "answer": "线程有独立地址空间。"})
+        judgment = run["history"][0]["judgment"]
+        self.assertEqual(judgment["verdict"], "unclear")
+        self.assertTrue(judgment["double_checked"])
 
     def test_requires_model(self):
         with (
