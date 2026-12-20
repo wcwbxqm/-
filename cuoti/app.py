@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import access, ai_api
 from . import bench as bench_mod
-from .core import diagnostics, family_llm, importer, llm, ocr, personal, quality, report, webkb
+from .core import diagnostics, family_llm, importer, llm, ocr, personal, quality, report, rubric_llm, webkb
 from .core.config import DATA_DIR, DEMO_DIR, WEB_DIR
 from .core.counterexamples import Invalid, from_question
 from .core.db import (
@@ -513,6 +513,13 @@ class Handler(BaseHTTPRequestHandler):
                 and qs["subject"][0].strip() not in _subject_names(kg)
             ):
                 return self.json({"error": "科目不存在"}, 400)
+            if path == "/api/rubrics":
+                return self.json(rubric_llm.catalog(conn))
+            if re.fullmatch(r"/api/rubrics/[0-9a-f]{32}", path):
+                try:
+                    return self.json(rubric_llm.detail(conn, path.rsplit("/", 1)[1]))
+                except LookupError:
+                    return self.json({"error": "找不到这次文本评分。"}, 404)
             if path == "/api/diagnostics":
                 return self.json(diagnostics.catalog(conn))
             if re.fullmatch(r"/api/diagnostics/[0-9a-f]{32}", path):
@@ -660,6 +667,51 @@ class Handler(BaseHTTPRequestHandler):
 
     # -------- API POST
     def handle_api_post(self, path: str, body: dict):
+        if path == "/api/rubrics/propose":
+            conn = get_conn()
+            try:
+                return self.json(rubric_llm.propose(conn, body))
+            except Invalid as exc:
+                return self.json({"error": str(exc)}, 400)
+            except llm.LLMError as exc:
+                return self.json({"error": f"模型调用失败：{exc}"}, 400)
+            finally:
+                conn.close()
+        if path == "/api/rubrics":
+            conn = get_conn()
+            try:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    result = rubric_llm.confirm(conn, body)
+                return self.json(result)
+            except Invalid as exc:
+                return self.json({"error": str(exc)}, 400)
+            finally:
+                conn.close()
+        if path == "/api/rubrics/start":
+            conn = get_conn()
+            try:
+                return self.json(rubric_llm.start(conn, body))
+            except Invalid as exc:
+                return self.json({"error": str(exc)}, 400)
+            except llm.LLMError as exc:
+                return self.json({"error": f"模型调用失败：{exc}"}, 400)
+            finally:
+                conn.close()
+        if re.fullmatch(r"/api/rubrics/[0-9a-f]{32}", path):
+            conn = get_conn()
+            try:
+                return self.json(rubric_llm.answer(conn, path.rsplit("/", 1)[1], body))
+            except Invalid as exc:
+                return self.json({"error": str(exc)}, 400)
+            except rubric_llm.Stale:
+                return self.json({"error": "这次评分已结束或进度已更新，请刷新。"}, 409)
+            except LookupError:
+                return self.json({"error": "找不到这次文本评分。"}, 404)
+            except llm.LLMError as exc:
+                return self.json({"error": f"模型调用失败：{exc}"}, 400)
+            finally:
+                conn.close()
         if path == "/api/diagnostics/families/propose":
             conn = get_conn()
             try:

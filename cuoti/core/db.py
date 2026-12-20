@@ -33,6 +33,11 @@ CREATE TABLE IF NOT EXISTS diagnostic_observations(
   kp_id TEXT, day TEXT, run_id TEXT, correct INTEGER, PRIMARY KEY(kp_id,day));
 CREATE TABLE IF NOT EXISTS llm_families(
   id TEXT PRIMARY KEY, subject TEXT NOT NULL, name TEXT NOT NULL, spec TEXT NOT NULL, created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS llm_rubrics(
+  id TEXT PRIMARY KEY, subject TEXT NOT NULL, name TEXT NOT NULL, spec TEXT NOT NULL, created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS rubric_runs(
+  id TEXT PRIMARY KEY, topic TEXT NOT NULL, phase TEXT NOT NULL, created TEXT NOT NULL,
+  updated TEXT NOT NULL, payload TEXT NOT NULL);
 
 CREATE TABLE IF NOT EXISTS users(
   id TEXT PRIMARY KEY, name TEXT, grade TEXT, created_at TEXT);

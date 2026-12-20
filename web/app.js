@@ -22,6 +22,7 @@ const PAGES = {
   dashboard: { title: '概览', sub: '', render: renderDashboard },
   capture: { title: '题目录入', sub: '', render: renderCapture },
   diagnostics: { title: '错因验证', sub: '', render: renderDiagnostics },
+  rubrics: { title: '文本评分', sub: '', render: renderRubrics },
   questions: { title: '题库', sub: '', render: renderQuestions },
   graph: { title: '溯源图谱', sub: '', render: renderGraph },
   review: { title: '复习计划', sub: '', render: renderReview },
@@ -347,7 +348,9 @@ function setNav(page) {
 
 async function route() {
   const hash = location.hash.replace(/^#\//, '');
-  const page = hash.startsWith('diagnostics/') ? 'diagnostics' : (PAGES[hash] ? hash : 'dashboard');
+  const page = hash.startsWith('diagnostics/') ? 'diagnostics'
+    : hash.startsWith('rubrics/') ? 'rubrics'
+    : (PAGES[hash] ? hash : 'dashboard');
   App.page = page;
   setNav(page);
   const view = $('#view');

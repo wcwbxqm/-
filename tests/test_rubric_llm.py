@@ -1,0 +1,105 @@
+# -*- coding: utf-8 -*-
+"""文本/证明题的模型评分流程测试。"""
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from cuoti.core import db, rubric_llm
+from cuoti.core.counterexamples import Invalid
+
+
+SPEC = {
+    "subject": "操作系统",
+    "name": "进程与线程",
+    "question": "简述进程和线程的区别。",
+    "contrast": "从地址空间和调度单位两个角度比较进程与线程。",
+    "transfer": "一个程序同时处理多个网络请求，选择多进程还是多线程？说明理由。",
+    "reference_answer": "进程是资源分配单位，线程是调度单位；线程共享进程地址空间，切换开销更小。",
+    "rubric": ["区分资源分配与调度单位", "说明地址空间是否共享", "说明切换或并发代价"],
+    "misconceptions": [
+        {"name": "线程拥有独立地址空间", "description": "误以为同一进程内的线程各有独立地址空间。"},
+        {"name": "进程是调度单位", "description": "把进程和线程的调度角色说反。"},
+    ],
+}
+
+
+class RubricFlowTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        path = Path(self.tmp.name) / "app.db"
+        db.init_db(path)
+        self.conn = db.get_conn(path)
+        self.addCleanup(self.conn.close)
+
+    def test_propose_confirm_and_three_stage_flow(self):
+        with (
+            patch.object(rubric_llm.llm, "status", return_value={"enabled": True}),
+            patch.object(rubric_llm.llm, "chat_json", return_value=SPEC),
+        ):
+            proposal = rubric_llm.propose(
+                self.conn,
+                {"subject": "操作系统", "topic": "进程与线程", "example": "简述进程和线程的区别"},
+            )
+        self.assertEqual(proposal["spec"]["name"], "进程与线程")
+        self.assertFalse(self.conn.execute("SELECT 1 FROM llm_rubrics").fetchone())
+
+        saved = rubric_llm.confirm(self.conn, {"spec": proposal["spec"]})
+        self.conn.commit()
+        self.assertTrue(saved["id"].startswith("rubric_"))
+        catalog = rubric_llm.catalog(self.conn)
+        self.assertEqual(catalog["topics"][0]["name"], "进程与线程")
+
+        initial = {"verdict": "misconception", "misconception": "线程拥有独立地址空间", "reason": "把线程说成独立地址空间。"}
+        contrast = {"verdict": "standard", "misconception": "", "reason": "区分了资源分配和调度单位。"}
+        transfer = {"verdict": "standard", "misconception": "", "reason": "给出了多线程共享地址空间的理由。"}
+        with (
+            patch.object(rubric_llm.llm, "status", return_value={"enabled": True}),
+            patch.object(rubric_llm.llm, "chat_json", side_effect=[initial, contrast, transfer]),
+        ):
+            run = rubric_llm.start(self.conn, {"topic": saved["id"], "answer": "线程有独立地址空间。"})
+            self.assertEqual(run["phase"], "contrast")
+            self.assertEqual(run["history"][0]["judgment"]["verdict"], "misconception")
+            run = rubric_llm.answer(self.conn, run["id"], {"revision": run["revision"], "answer": "线程共享地址空间，但调度单位不同。"})
+            self.assertEqual(run["phase"], "transfer")
+            run = rubric_llm.answer(self.conn, run["id"], {"revision": run["revision"], "answer": "选择多线程，因为共享地址空间且创建成本更低。"})
+        self.assertEqual(run["phase"], "done")
+        self.assertEqual(run["reference_answer"], SPEC["reference_answer"])
+        with self.assertRaises(rubric_llm.Stale):
+            rubric_llm.answer(self.conn, run["id"], {"revision": run["revision"], "answer": "重复提交"})
+
+    def test_unknown_misconception_is_downgraded(self):
+        with (
+            patch.object(rubric_llm.llm, "status", return_value={"enabled": True}),
+            patch.object(rubric_llm.llm, "chat_json", return_value=SPEC),
+        ):
+            spec = rubric_llm.propose(self.conn, {"subject": "操作系统", "topic": "进程与线程"})["spec"]
+        saved = rubric_llm.confirm(self.conn, {"spec": spec})
+        self.conn.commit()
+        bad = {"verdict": "misconception", "misconception": "不存在的误解", "reason": "模型给错名称"}
+        with (
+            patch.object(rubric_llm.llm, "status", return_value={"enabled": True}),
+            patch.object(rubric_llm.llm, "chat_json", return_value=bad),
+        ):
+            run = rubric_llm.start(self.conn, {"topic": saved["id"], "answer": "线程有独立地址空间。"})
+        judgment = run["history"][0]["judgment"]
+        self.assertEqual(judgment["verdict"], "unclear")
+        self.assertEqual(judgment["misconception"], "")
+
+    def test_requires_model(self):
+        with (
+            patch.object(rubric_llm.llm, "status", return_value={"enabled": True}),
+            patch.object(rubric_llm.llm, "chat_json", return_value=SPEC),
+        ):
+            spec = rubric_llm.propose(self.conn, {"subject": "操作系统", "topic": "进程与线程"})["spec"]
+        saved = rubric_llm.confirm(self.conn, {"spec": spec})
+        self.conn.commit()
+        with patch.object(rubric_llm.llm, "status", return_value={"enabled": False}):
+            with self.assertRaises(Invalid):
+                rubric_llm.start(self.conn, {"topic": saved["id"], "answer": "线程有独立地址空间。"})
+
+
+if __name__ == "__main__":
+    unittest.main()

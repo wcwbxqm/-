@@ -1,0 +1,42 @@
+/* 文本/证明题的模型评分页。 */
+#rubrics{max-width:1170px;margin:auto;overflow-wrap:anywhere}
+#rubrics .rb-grid{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(270px,1fr);gap:20px;align-items:start}
+#rubrics .card{padding:24px;min-width:0}
+#rubrics .rb-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+#rubrics .rb-head h2,#rubrics .rb-head h3{margin:0;font-size:20px}
+#rubrics .rb-actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+#rubrics .rb-note{color:#9fb1c6;font-size:13px;line-height:1.65}
+#rubrics .rb-topics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:14px 0 20px}
+#rubrics .rb-topics button{line-height:1.5;padding:11px;text-align:left;min-height:64px;background:var(--panel);border-radius:8px;border:1px solid var(--line);color:var(--txt)}
+#rubrics .rb-topics small{display:block;color:#a4b5c8}
+#rubrics .rb-topics button[aria-pressed=true],#rubrics .rb-topics button:hover{border-color:var(--cyan);background:#22364a}
+#rubrics .rb-question-card{border-top:1px solid var(--line);padding-top:18px;margin-top:18px}
+#rubrics .rb-question-card h2{font-size:21px;margin:0 0 12px}
+#rubrics .rb-question-card h3{font-size:16px;margin:14px 0 6px}
+#rubrics .rb-question{padding:17px 18px;background:#0e1824;border:1px solid var(--line);border-radius:8px;font-size:16px;line-height:1.8;color:#f2f6fb;margin:10px 0 16px;white-space:pre-wrap}
+#rubrics .rb-aside h3{font-size:16px;margin:0 0 10px}
+#rubrics .rb-aside p{color:#c4d1e0;font-size:13px;line-height:1.7}
+#rubrics .rb-record{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:11px 0;border-bottom:1px solid var(--line);color:var(--txt)}
+#rubrics .rb-record small{display:block;color:#a4b5c8;font-size:12px;margin-top:3px}
+#rubrics .rb-record:hover b{color:#abd2f5}
+#rubrics .rb-record:last-of-type{border-bottom:none}
+#rubrics .rb-attempt{border-bottom:1px solid var(--line);padding:12px 0}
+#rubrics .rb-attempt summary{color:#abd2f5;cursor:pointer;font-size:14px}
+#rubrics .rb-attempt p{font-size:13px;color:#c4d1e0;line-height:1.7;margin:8px 0}
+#rubrics .rb-attempt blockquote{margin:8px 0;padding:9px 12px;border-left:3px solid var(--cyan);background:rgba(143,180,217,.07);color:#e2eefc;font-size:13px;white-space:pre-wrap}
+#rubrics .rb-reason{color:#a9d4ff!important}
+#rubrics .rb-error{color:#f1ae99;margin:8px 0 0;font-size:13px}
+#rubrics .rb-spec section{border-top:1px solid var(--line);padding:12px 0 3px;margin-top:12px}
+#rubrics .rb-spec h3{font-size:14px;margin:0 0 6px}
+#rubrics .rb-spec p{font-size:13px;line-height:1.7;margin:5px 0}
+#rubrics .rb-spec ol,#rubrics .rb-spec ul{margin:5px 0;padding-left:22px;font-size:13px;line-height:1.7}
+#rubrics .rb-spec .rb-actions{margin-top:14px}
+@media(max-width:1000px){
+  #rubrics .rb-grid{grid-template-columns:1fr;gap:14px}
+  #rubrics .card{padding:18px}
+}
+@media(max-width:640px){
+  #rubrics .rb-topics{grid-template-columns:1fr}
+  #rubrics .rb-head h2,#rubrics .rb-head h3{font-size:18px}
+  #rubrics .rb-question{font-size:15px;padding:14px}
+}
