@@ -81,7 +81,11 @@ function dxSubmit(root, path, payload) {
 }
 
 function dxStart(root, data, source) {
-  const topic = data.topics.find(t=>t.id===source?.topic) || data.topics[0];
+  const topic = source ? data.topics.find(t=>t.id===source.topic) : data.topics[0];
+  if (!topic) {
+    root.innerHTML = '<p>原题型已停用或无法通过校验，请返回题型列表核对。</p><a href="#/diagnostics">返回题型列表</a>';
+    return;
+  }
   const subjects = new Set(data.topics.map(t=>t.subject)).size;
   root.innerHTML = `<div class="dx-grid">
     <div class="card dx-main">
@@ -110,8 +114,10 @@ function dxStart(root, data, source) {
     const slot = $('#dxSetup',root);
     slot.innerHTML = `<section>
       <h2>${esc(t.name)}</h2>
+      ${source ? `<div class="dx-original"><h3>题库原文</h3><p>${esc(source.stem)}</p><h3>本次验证的小问</h3></div>` : ''}
       <p class="dx-question" id="dxPrompt"></p>
-      ${source ? '<p class="dx-sub">请核对上面的题目条件。只填写这一问的答案。</p>' :
+      ${t.custom ? `<p class="dx-sub">${esc(t.verification)}${t.approx ? '。近似值建议保留至少 5 位有效数字。' : ''}</p>` : ''}
+      ${source ? '<p class="dx-sub">请核对数值、单位和限制条件。若题意有变化，请返回题库。</p>' :
         `<details class="dx-reference"><summary>修改题目条件</summary><div class="dx-params">${t.fields.map((label,i)=>`<label>${esc(label)}
           <input type="number" step="1" value="${params[i]}" required></label>`).join('')}</div><p>${esc(t.constraint)}</p></details>`}
       ${dxForm(t.unit,'生成对照题')}
@@ -218,7 +224,7 @@ function dxEditFamily(root, family) {
     <div class="modal-body dx-spec">
       <div class="field"><label for="dxEditSpec">题型定义（JSON）</label>
         <textarea id="dxEditSpec" maxlength="12000" style="min-height:430px">${esc(JSON.stringify(spec, null, 2))}</textarea></div>
-      <p class="dx-note">修改后点击保存，服务端会重新执行完整校验并记录新版本。</p>
+      <p class="dx-note">编辑后会重新核对参考答案。没有本地复算规则的题型须保留至少两组不同参数的 references，例如 <code>[{"params":[2,2],"answer":"4"},{"params":[3,2],"answer":"6"}]</code>。</p>
       <div class="dx-actions"><button type="button" class="btn primary" id="dxSaveSpec">保存</button>
         <button type="button" class="btn ghost modal-close">取消</button></div>
       <p class="dx-error" role="alert"></p>
@@ -243,7 +249,7 @@ function dxEditFamily(root, family) {
   };
 }
 
-function dxOpenExtend(root, data) {
+function dxOpenExtend(root, data, previous = {}) {
   const subjects = [...new Set(data.topics.map(t=>t.subject))];
   const suggest = subjects.map(s=>`<option value="${esc(s)}"></option>`).join('');
   openModal(`${modalHead('用模型扩展题型','模型只提出草案；公式、参数和模板由本地校验，确认后才加入题型列表。')}
@@ -267,6 +273,10 @@ function dxOpenExtend(root, data) {
       </form>
     </div>`);
   const form = $('#dxExtendForm');
+  $('#dxExtendSubject', form).value = previous.subject || '';
+  $('#dxExtendName', form).value = previous.topic || '';
+  $('#dxExtendExample', form).value = previous.example || '';
+  $('#dxExtendAnswer', form).value = previous.answer || '';
   const button = $('#dxGenerate', form);
   form.onsubmit = async e => {
     e.preventDefault();
@@ -288,7 +298,7 @@ function dxOpenExtend(root, data) {
     try {
       const result = await api('/api/diagnostics/families/propose', {method:'POST', body});
       if (!$('#dxExtendForm') || !root.isConnected) return;
-      dxExtendPreview(root, data, result);
+      dxExtendPreview(root, data, result, body);
     } catch (err) {
       error.textContent = err.message;
       button.disabled = false;
@@ -297,7 +307,7 @@ function dxOpenExtend(root, data) {
   };
 }
 
-function dxExtendPreview(root, data, result) {
+function dxExtendPreview(root, data, result, previous) {
   const s = result.spec;
   const v = result.validation;
   const fields = s.fields.map((name, i)=>`${esc(name)} = ${esc(s.default[i])}`).join('，');
@@ -313,7 +323,13 @@ function dxExtendPreview(root, data, result) {
       <section><h3>题干模板</h3><p>${esc(s.question)}</p>
         <p class="dx-sub">迁移：${esc(s.transfer)}</p>
         <p class="dx-sub">说明：${esc(s.explain)}</p></section>
-      <p class="dx-sub">本地校验：${v.checked_samples} 个合法变式，标准值 ${esc(v.standard_at_default)}${v.reference_checked ? '，已核对示例答案' : ''}。</p>
+      <section class="dx-checks"><h3>核对答案</h3>
+        ${v.verifier ? `<p>本地按${esc(v.verifier)}独立复算，${v.checked_samples} 组参数结果一致。</p>` :
+          '<p>请根据教材或独立计算填写答案。两组不同的参数都通过后才可保存。</p>'}
+        ${v.reference_checked ? '<p>已核对你提供的示例答案。</p>' : ''}
+        ${v.challenges.map((c,i)=>`<div class="field"><label for="dxCheck${i}">${esc(c.question)}</label>
+          <input id="dxCheck${i}" type="text" maxlength="30" autocomplete="off" required placeholder="填写数值或分数${s.unit ? '（'+esc(s.unit)+'）' : ''}"></div>`).join('')}
+      </section>
       <div class="dx-actions">
         <button type="button" class="btn primary" id="dxConfirm">确认加入</button>
         <button type="button" class="btn ghost" id="dxBack">返回修改</button>
@@ -329,7 +345,17 @@ function dxExtendPreview(root, data, result) {
     confirm.disabled = true;
     confirm.textContent = '保存中…';
     try {
-      const saved = await api('/api/diagnostics/families', {method:'POST', body:{spec:s}});
+      const references = [...s.references];
+      v.challenges.forEach((c,i)=>{
+        const input = $('#dxCheck'+i);
+        const answer = input.value.trim();
+        if (!answer) {
+          input.focus();
+          throw new Error('请填写核对题的答案。');
+        }
+        references.push({params:c.params, answer});
+      });
+      const saved = await api('/api/diagnostics/families', {method:'POST', body:{spec:{...s,references}}});
       closeModal();
       toast('题型已加入：' + saved.name);
       if (!root.isConnected) return;
@@ -341,7 +367,7 @@ function dxExtendPreview(root, data, result) {
       confirm.textContent = '确认加入';
     }
   };
-  $('#dxBack').onclick = () => dxOpenExtend(root, data);
+  $('#dxBack').onclick = () => dxOpenExtend(root, data, previous);
 }
 
 function dxCounterexample(d) {
@@ -410,6 +436,7 @@ function dxRun(root, d) {
       ${d.changes ? `<p class="dx-change">与原题相比，${esc(d.changes.join('，'))}，其余条件不变。</p>` : ''}
       ${note ? `<p>${esc(note)}</p>` : ''}
       ${d.question ? `<div class="dx-question">${esc(d.question)}</div>
+        ${d.approx ? '<p class="dx-sub">近似值建议保留至少 5 位有效数字。</p>' : ''}
         ${dxForm(d.unit,phase==='probe'?'核对解法':'提交答案')}` : ''}
       ${dxAttempts(d.attempts)}
       ${d.contrast?.mini ? `<div class="dx-mini"><h3>一个可以手算的反例</h3>
@@ -446,7 +473,7 @@ async function renderDiagnostics(view) {
     dxQuestionMatch(root, catalog, question);
     return;
   }
-  dxStart(root, catalog, question?.diagnostic);
+  dxStart(root, catalog, question ? {...question.diagnostic, stem: question.stem} : null);
 }
 
 function dxQuestionMatch(root, catalog, question) {
@@ -467,7 +494,7 @@ function dxQuestionMatch(root, catalog, question) {
     try {
       const result = await api('/api/diagnostics/match', {method: 'POST', body: {qid: question.id}});
       if (!root.isConnected) return;
-      dxStart(root, catalog, {qid: question.id, topic: result.topic, params: result.params});
+      dxStart(root, catalog, {qid: question.id, stem: question.stem, topic: result.topic, params: result.params});
     } catch (err) {
       error.textContent = err.message;
       button.disabled = false;

@@ -29,7 +29,7 @@ function rbHistory(history) {
 function rbReview(j) {
   if (!j.double_checked) return '';
   if (j.verdict === 'unclear') return '<p class="rb-note">复核：两次模型评分不一致或未形成可用结论，已标记为需人工复核。</p>';
-  return '<p class="rb-note">复核：两次独立模型评分结论一致。</p>';
+  return '<p class="rb-note">复核：两次评分结论一致。</p>';
 }
 
 function rbCriteria(j) {
@@ -77,6 +77,7 @@ function rbHome(root, data) {
     const slot = $('#rbSetup', root);
     slot.innerHTML = `<section class="rb-question-card">
       <h2>${esc(t.name)}</h2>
+      ${t.shared_guide ? '<p class="rb-note">该旧题型的三道题共用评分标准，请逐题核对。</p>' : ''}
       <div class="rb-question">${esc(t.question)}</div>
       <form id="rbStartForm" class="form">
         <div class="field"><label for="rbAnswer">你的答案</label>
@@ -262,16 +263,20 @@ function rbOpenExtend(root, data) {
   };
 }
 
+function rbGuide(stage, question, guide) {
+  return `<section class="rb-guide"><h3>${esc(RB_STAGE[stage])}</h3>
+    <p>${esc(question)}</p><p><b>参考答案</b>　${esc(guide.reference_answer)}</p>
+    <b>评分要点</b><ol>${guide.rubric.map(x=>`<li>${esc(x)}</li>`).join('')}</ol></section>`;
+}
+
 function rbExtendPreview(root, data, result) {
   const s = result.spec;
   openModal(`${modalHead('确认文本题型草案', `${s.subject} · ${s.name}`)}
     <div class="modal-body rb-spec">
       <p class="rb-note">${esc(result.note)}</p>
-      <section><h3>原题</h3><p>${esc(s.question)}</p></section>
-      <section><h3>对照题</h3><p>${esc(s.contrast)}</p></section>
-      <section><h3>迁移题</h3><p>${esc(s.transfer)}</p></section>
-      <section><h3>参考答案</h3><p>${esc(s.reference_answer)}</p></section>
-      <section><h3>评分要点</h3><ol>${s.rubric.map(x => `<li>${esc(x)}</li>`).join('')}</ol></section>
+      ${rbGuide('initial',s.question,s)}
+      ${rbGuide('contrast',s.contrast,s.contrast_guide)}
+      ${rbGuide('transfer',s.transfer,s.transfer_guide)}
       <section><h3>常见误解</h3><ul>${s.misconceptions.map(x => `<li><b>${esc(x.name)}</b>：${esc(x.description)}</li>`).join('')}</ul></section>
       <div class="rb-actions"><button class="btn primary" id="rbConfirm" type="button">确认加入</button>
         <button class="btn ghost" id="rbBack" type="button">返回修改</button>
@@ -314,8 +319,7 @@ function rbRun(root, d) {
             <p class="rb-error" role="alert"></p>
           </form></section>` : `<section class="rb-question-card"><h3>本轮已完成</h3>
           <p class="rb-note">下面是参考答案和评分要点，请对照模型评分自行核对。</p>
-          <h3>参考答案</h3><p>${esc(d.reference_answer)}</p>
-          <h3>评分要点</h3><ol>${(d.rubric || []).map(x => `<li>${esc(x)}</li>`).join('')}</ol>
+          ${d.guides.map(g=>rbGuide(g.stage,g.question,g)).join('')}
           <h3>常见误解</h3><ul>${(d.misconceptions || []).map(x => `<li><b>${esc(x.name)}</b>：${esc(x.description)}</li>`).join('')}</ul>
           <div class="rb-actions"><a class="btn primary sm" href="#/rubrics">重新选择</a></div></section>`}
       </div>

@@ -20,9 +20,10 @@ from .counterexamples import (
     transfer,
 )
 from .db import USER_ID, get_question, now_str
-from .family_llm import accepted_families
+from .family_llm import accepted_families, family_version
 from .personal import parameters
 from .scheduler import bkt_update
+from .verification import check_source
 
 
 class Stale(Exception):
@@ -61,7 +62,11 @@ def queue(conn, subject=""):
         "CASE WHEN due<=? THEN 0 WHEN due IS NULL THEN 1 ELSE 2 END, due, updated DESC, rowid DESC",
         (now,),
     )
-    return [_summary(r, now, families[r["topic"]]) for r in rows if not subject or families[r["topic"]].subject == subject]
+    return [
+        _summary(r, now, families[r["topic"]])
+        for r in rows
+        if r["topic"] in families and (not subject or families[r["topic"]].subject == subject)
+    ]
 
 
 def catalog(conn):
@@ -76,7 +81,9 @@ def catalog(conn):
             "subject": f.subject,
             "text": f.question,
             "constraint": f.constraint,
-            "custom": not k in FAMILIES,
+            "custom": k not in FAMILIES,
+            "verification": f.verification,
+            "approx": f.approx,
         }
         for k, f in families.items()
         if f.enabled
@@ -85,7 +92,11 @@ def catalog(conn):
         "SELECT id,qid,phase,topic,due,updated FROM diagnostic_runs WHERE phase IN ('done','ended') "
         "ORDER BY updated DESC, rowid DESC LIMIT 15"
     )
-    return {"topics": topics, "queue": queue(conn), "past": [_summary(r, now_str(), families[r["topic"]]) for r in past]}
+    return {
+        "topics": topics,
+        "queue": queue(conn),
+        "past": [_summary(r, now_str(), families[r["topic"]]) for r in past if r["topic"] in families],
+    }
 
 
 def stats(conn):
@@ -208,14 +219,25 @@ def _describe(f, h):
     }
 
 
+def _run_family(conn, row, state):
+    topic = row["topic"]
+    if topic in FAMILIES:
+        return FAMILIES[topic]
+    if "version" in state:
+        return family_version(conn, topic, state["version"])
+    family = accepted_families(conn).get(topic)
+    if family is None:
+        raise Invalid("该题型未通过当前校验，请在管理扩展中核对题型定义。")
+    return family
+
+
 def detail(conn, uid):
     row, state = _load(conn, uid)
-    families = _families(conn)
-    f = families[row["topic"]]
+    f = _run_family(conn, row, state)
     info = _summary(row, now_str(), f)
     stage, history = info["phase"], state["history"]
     x = state["next"]
-    info.update(revision=len(history), unit=f.unit)
+    info.update(revision=len(history), unit=f.unit, approx=f.approx)
     if stage not in ("done", "ended", "waiting"):
         info["question"] = f.prompt(x, stage != "probe")
     if stage == "probe":
@@ -265,10 +287,17 @@ def start(conn, body):
                 raise Invalid("题目条件已变化，请从题库重新打开，或作为独立练习提交。")
         elif not q or q.get("subject") != f.subject:
             raise Invalid("动态题型与题目的学科不一致，请重新匹配。")
+        else:
+            check_source(f, x, q["stem"])
     now = now_str()
     history = [_attempt(f, "initial", x, body.get("answer"), now)]
+    probe = select_probe(f, history)
+    if probe is None:
+        raise Invalid("当前参数没有可计算的对照题，请调整参数或扩充题型的取值范围。")
     uid = secrets.token_hex(16)
-    state = {"history": history, "next": select_probe(f, history)}
+    state = {"history": history, "next": probe}
+    if topic not in FAMILIES:
+        state["version"] = conn.execute("SELECT version FROM llm_families WHERE id=?", (topic,)).fetchone()[0]
     conn.execute(
         "INSERT INTO diagnostic_runs VALUES(?,?,?,?,?,?,?,?)",
         (uid, topic, qid, "probe", None, now, now, json.dumps(state, ensure_ascii=False)),
@@ -284,9 +313,7 @@ def _observe(conn, uid, kp, correct, now):
         "INSERT OR IGNORE INTO diagnostic_observations VALUES(?,?,?,?)", (kp, now[:10], uid, int(correct))
     ).rowcount:
         return None
-    old = conn.execute(
-        "SELECT p_mastery FROM mastery WHERE user_id=? AND kp_id=?", (USER_ID, kp)
-    ).fetchone()
+    old = conn.execute("SELECT p_mastery FROM mastery WHERE user_id=? AND kp_id=?", (USER_ID, kp)).fetchone()
     if not old:
         raise Invalid("未找到本知识点的学习档案。")
     before = old[0]
@@ -301,7 +328,7 @@ def _observe(conn, uid, kp, correct, now):
 def answer(conn, uid, body):
     row, state = _load(conn, uid)
     now = now_str()
-    f = _families(conn)[row["topic"]]
+    f = _run_family(conn, row, state)
     phase = _status(row, now)
     history = state["history"]
     if (

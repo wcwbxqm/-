@@ -48,3 +48,5 @@
   #rubrics .rb-head h2,#rubrics .rb-head h3{font-size:18px}
   #rubrics .rb-question{font-size:15px;padding:14px}
 }
+.rb-guide{overflow-wrap:anywhere;border-top:1px solid var(--line);padding-top:14px;margin:16px 0}
+.rb-guide p{white-space:pre-wrap}

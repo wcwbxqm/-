@@ -104,3 +104,9 @@
 
 .dx-mini{margin-top:22px;padding-top:18px;border-top:1px solid var(--line-strong)}
 .dx-form input::placeholder{font-size:13px;color:#9caec3}
+.dx-original p{white-space:pre-wrap}
+#diagnostics .dx-original h3{margin-top:16px;font-size:14px;color:#a9d4ff}
+.dx-checks .field{display:grid;gap:6px;margin-top:14px}
+.dx-checks input{width:100%;min-width:0}
+.dx-checks,.dx-spec{overflow-wrap:anywhere}
+.dx-spec .dx-error:not(:empty){font-size:14px;color:#f1ae99;margin-top:12px}

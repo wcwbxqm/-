@@ -541,6 +541,8 @@ class Handler(BaseHTTPRequestHandler):
             if re.fullmatch(r"/api/diagnostics/[0-9a-f]{32}", path):
                 try:
                     return self.json(diagnostics.detail(conn, path.rsplit("/", 1)[1]))
+                except Invalid as exc:
+                    return self.json({"error":str(exc)},400)
                 except LookupError:
                     return self.json({"error": "找不到这次验证。"}, 404)
             if path == "/api/state":

@@ -28,6 +28,7 @@ FILES = [
     "scripts/evaluate_diagnostics.py",
     "tests/test_diagnostics.py",
     "tests/test_family_llm.py",
+    "tests/test_verification.py",
     "tests/test_rubric_llm.py",
     "web/styles.css",
     "docs/局限与整改.md",
@@ -90,6 +91,7 @@ CORE = [
     "text",
     "trace",
     "understand",
+    "verification",
     "webkb",
 ]
 

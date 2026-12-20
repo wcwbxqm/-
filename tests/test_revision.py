@@ -691,6 +691,8 @@ class HttpTest(unittest.TestCase):
         conn = db.get_conn()
         saved = None
         try:
+            self.call("/api/diagnostics/families", {"spec": spec}, status=400)
+            spec["references"] = [{"params": [4], "answer": "8"}, {"params": [2], "answer": "4"}]
             saved = family_llm.confirm(conn, {"spec": spec})
             conn.commit()
             listing = self.call("/api/diagnostics/families")["families"]

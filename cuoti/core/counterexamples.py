@@ -46,6 +46,7 @@ class Family:
     approx: bool = False
     tolerance: float = 1e-4
     enabled: bool = True
+    verification: str = ""
 
     def check(self, x):
         if (
@@ -81,7 +82,9 @@ def same_value(family, predicted, observed) -> bool:
     if not getattr(family, "approx", False):
         return predicted == observed
     left, right = float(predicted), float(observed)
-    return abs(left - right) <= max(float(getattr(family, "tolerance", 1e-4)), 1e-4 * max(abs(left), abs(right)))
+    return abs(left - right) <= max(
+        float(getattr(family, "tolerance", 1e-4)), 1e-4 * max(abs(left), abs(right))
+    )
 
 
 def display_value(value) -> str:
@@ -266,6 +269,37 @@ FAMILIES = {
 }
 
 
+def _compatible(key, stem, match):
+    """只在题干符合内置算法的前提时提供对应小问。"""
+    if key == "ohm":
+        # 只处理一只外阻。额外支路、第二只电阻和单位转换都超出模型。
+        if len(re.findall(r"ω", stem)) != 2 or re.search(
+            r"并联|串联|混联|短路|开路|另一|[两二三四\d]+[个只组串]|电阻[甲乙ab]|[+×*/]", stem
+        ):
+            return False
+        return bool(
+            re.fullmatch(
+                r"(?:的)?(?:定值)?(?:电阻|负载)?[。:；;]?(?:闭合后)?(?:求|计算|问)?(?:电源|电路中|回路)?"
+                r"(?:总)?电流(?:和路端电压|与路端电压)?(?:是|为|有)?(?:多少|多大)?a?[。?]?",
+                stem[match.end() :],
+            )
+        )
+    incompatible = {
+        "array": r"从0开始|下标从0|不保[持留]原顺序|无需保持|删除第\d+(?:到|至|~|-)",
+        "queue": r"已满时|队列已满|rear指向队尾元素|front指向队头前",
+        "pipeline": r"发生停顿|每隔|有冒险|有停顿|停顿\d|额外周期",
+        "cache": r"组相联|全相联|按字编址|行号从1|从1开始编号",
+        "tlb": r"并行访问|与内存并行|[二两多234]级页表|发生缺页|缺页率",
+        "ipv4": r"点对点|保留\d+个|扣除网关|预留|可用主机地址范围",
+        "axis": r"平移|翻折|旋转|对称变换|再向|[上下左右]移",
+    }
+    if re.search(incompatible[key], stem):
+        return False
+    if key == "axis":
+        return not re.match(r"[+*/^−-]", stem[match.end() :]) and stem.count("y=") == 1
+    return True
+
+
 def from_question(q):
     """只识别能从原文提取完整条件的子问题。原题的其他小问不参与评分。"""
     s = re.sub(r"[\s${}\\,，、]", "", unicodedata.normalize("NFKC", q["stem"])).lower().replace("−", "-")
@@ -284,7 +318,7 @@ def from_question(q):
         if q["subject"] != family.subject or (key == "array" and "顺序表" not in s):
             continue
         m = re.search(pattern, s)
-        if not m:
+        if not m or not _compatible(key, s, m):
             continue
         values = list(m.groups())
         if key in ("array", "pipeline"):
@@ -308,18 +342,36 @@ def matching(family, history):
     return sorted(possible)
 
 
+def _prediction(family, x):
+    # 相邻值及多参数组合未必在草案的抽样范围内。
+    try:
+        family.check(x)
+        return family.predict(x)
+    except (Invalid, ArithmeticError):
+        return None
+
+
 def candidates(family, x):
     """搜索只变一个条件的题目，包含边界点和相邻整数。"""
     for j, pool in enumerate(family.pools):
         for v in sorted({*pool, x[j] - 1, x[j] + 1, 0, x[0] - 1, x[0]}):
             y = (*x[:j], v, *x[j + 1 :])
-            if v != x[j] and family.valid(*y):
+            if v != x[j] and _prediction(family, y) is not None:
                 yield y
 
 
 def entropy(seq):
     counts = Counter(seq)
     return sum(n / len(seq) * math.log2(len(seq) / n) for n in counts.values())
+
+
+def _answer_groups(family, values):
+    if not family.approx:
+        return values
+    groups = []
+    for value in values:
+        groups.append(next((v for v in groups if same_value(family, v, value)), value))
+    return groups
 
 
 def select_probe(family, history):
@@ -332,8 +384,8 @@ def select_probe(family, history):
 
     def rank(y):
         pred = family.predict(y)
-        distinct = all(pred[j] != pred[0] for j in rivals if j)
-        gain = entropy([pred[j] for j in rivals])
+        distinct = all(not same_value(family, pred[j], pred[0]) for j in rivals if j)
+        gain = entropy(_answer_groups(family, [pred[j] for j in rivals]))
         distance = sum(abs(a - b) for a, b in zip(origin, y))
         return (round(gain, 10), distinct, is_integral(pred[0]), -distance)
 
@@ -344,20 +396,25 @@ def select_probe(family, history):
 def simple_example(family, j, initial):
     """自动寻找易于手算的反例，优先选标准结果为零的边界。"""
     seen = {tuple(h["params"]) for h in initial}
-    options = []
+    best = None
     pools = [sorted(set(p) | {0, 1, 2, 3}) for p in family.pools]
+    if math.prod(map(len, pools)) > 60000:
+        pools = family.pools
     for x in product(*pools):
-        if x in seen or not family.valid(*x):
+        if x in seen:
             continue
-        pred = family.predict(x)
+        pred = _prediction(family, x)
+        if pred is None:
+            continue
         a, b = pred[0], pred[j]
-        if a == b:
+        if same_value(family, a, b):
             continue
         score = (not is_integral(a) or not is_integral(b), a != 0, abs(a) + abs(b), sum(abs(v) for v in x))
-        options.append((score, x))
-    if not options:
+        if best is None or (score, x) < best:
+            best = score, x
+    if best is None:
         return None
-    _, x = min(options)
+    _, x = best
     return {
         "question": family.prompt(x),
         "solution": family.correction(x),
@@ -380,12 +437,19 @@ def transfer(family, history):
     best = []
     score = None
     for x in product(*family.pools):
-        if x in seen or not family.valid(*x):
+        if x in seen:
             continue
-        pred = family.predict(x)
-        if pred[0] in pred[1:] or not is_integral(pred[0]):
+        pred = _prediction(family, x)
+        if pred is None:
             continue
-        rank = (pred[0] not in old_values, sum(a != b for a, b in zip(x, source)), len(set(pred)))
+        if any(same_value(family, pred[0], wrong) for wrong in pred[1:]):
+            continue
+        rank = (
+            is_integral(pred[0]),
+            not any(same_value(family, pred[0], old) for old in old_values),
+            sum(a != b for a, b in zip(x, source)),
+            len(set(_answer_groups(family, pred))),
+        )
         if score is None or rank > score:
             best, score = [], rank
         if rank == score:
