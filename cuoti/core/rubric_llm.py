@@ -338,6 +338,47 @@ def update_rubric(conn, body: dict) -> dict:
     return {"id": ident, "name": spec.name, "subject": spec.subject, "version": version}
 
 
+def list_versions(conn, ident: str) -> list[dict]:
+    if not conn.execute("SELECT 1 FROM llm_rubrics WHERE id=?", (ident,)).fetchone():
+        raise LookupError()
+    versions = []
+    for row in conn.execute(
+        "SELECT version, spec, created FROM llm_rubric_versions WHERE id=? ORDER BY version DESC",
+        (ident,),
+    ):
+        try:
+            spec = RubricSpec.model_validate_json(row["spec"])
+            _validate(spec)
+        except (ValidationError, Invalid):
+            continue
+        versions.append(
+            {
+                "version": row["version"],
+                "created": row["created"],
+                "subject": spec.subject,
+                "name": spec.name,
+            }
+        )
+    return versions
+
+
+def rollback(conn, body: dict) -> dict:
+    ident = str(body.get("id") or "").strip()
+    version = body.get("version")
+    if not isinstance(version, int) or isinstance(version, bool):
+        raise Invalid("版本号必须是整数。")
+    row = conn.execute(
+        "SELECT spec FROM llm_rubric_versions WHERE id=? AND version=?", (ident, version)
+    ).fetchone()
+    if not row:
+        raise LookupError()
+    try:
+        raw = json.loads(row["spec"])
+    except (ValidationError, json.JSONDecodeError, TypeError):
+        raise Invalid("历史版本无法解析。") from None
+    return update_rubric(conn, {"id": ident, "spec": raw})
+
+
 def set_enabled(conn, ident: str, enabled: bool) -> dict:
     if not isinstance(enabled, bool):
         raise Invalid("启用状态必须是布尔值。")

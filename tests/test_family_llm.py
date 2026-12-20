@@ -208,6 +208,21 @@ class FamilyLifecycleTest(unittest.TestCase):
         self.assertEqual([row["version"] for row in rows], [1, 2])
         self.assertEqual(family_llm.accepted_families(self.conn)[saved["id"]].name, "平均数（修订）")
 
+    def test_history_and_rollback(self):
+        saved = family_llm.confirm(self.conn, {"spec": SPEC})
+        self.conn.commit()
+        family_llm.update_family(
+            self.conn,
+            {"id": saved["id"], "spec": {**SPEC, "name": "平均数（第二版）"}},
+        )
+        self.conn.commit()
+        versions = family_llm.list_versions(self.conn, saved["id"])
+        self.assertEqual([item["version"] for item in versions], [2, 1])
+        restored = family_llm.rollback(self.conn, {"id": saved["id"], "version": 1})
+        self.conn.commit()
+        self.assertEqual(restored["version"], 3)
+        self.assertEqual(family_llm.accepted_families(self.conn)[saved["id"]].name, SPEC["name"])
+
     def test_duplicate_name_rejected(self):
         first = family_llm.confirm(self.conn, {"spec": SPEC})
         self.conn.commit()

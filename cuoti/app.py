@@ -517,6 +517,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(rubric_llm.catalog(conn, include_disabled=(qs.get("all") or [""])[0] == "1"))
             if path == "/api/rubrics/management":
                 return self.json({"rubrics": rubric_llm.list_rubrics(conn)})
+            match = re.fullmatch(r"/api/rubrics/management/([^/]+)/versions", path)
+            if match:
+                try:
+                    return self.json({"versions": rubric_llm.list_versions(conn, match.group(1))})
+                except LookupError:
+                    return self.json({"error": "找不到文本题型。"}, 404)
             if re.fullmatch(r"/api/rubrics/[0-9a-f]{32}", path):
                 try:
                     return self.json(rubric_llm.detail(conn, path.rsplit("/", 1)[1]))
@@ -524,6 +530,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": "找不到这次文本评分。"}, 404)
             if path == "/api/diagnostics/families":
                 return self.json({"families": family_llm.list_families(conn)})
+            match = re.fullmatch(r"/api/diagnostics/families/([^/]+)/versions", path)
+            if match:
+                try:
+                    return self.json({"versions": family_llm.list_versions(conn, match.group(1))})
+                except LookupError:
+                    return self.json({"error": "找不到数值题型。"}, 404)
             if path == "/api/diagnostics":
                 return self.json(diagnostics.catalog(conn))
             if re.fullmatch(r"/api/diagnostics/[0-9a-f]{32}", path):
@@ -740,6 +752,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"error": str(exc)}, 400)
             except LookupError:
                 return self.json({"error": "找不到要更新的文本题型。"}, 404)
+            finally:
+                conn.close()
+        if path in ("/api/diagnostics/families/rollback", "/api/rubrics/rollback"):
+            conn = get_conn()
+            try:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    if path.startswith("/api/rubrics"):
+                        result = rubric_llm.rollback(conn, body)
+                    else:
+                        result = family_llm.rollback(conn, body)
+                return self.json(result)
+            except Invalid as exc:
+                return self.json({"error": str(exc)}, 400)
+            except LookupError:
+                return self.json({"error": "找不到要恢复的历史版本。"}, 404)
             finally:
                 conn.close()
         if path in ("/api/diagnostics/families/enabled", "/api/rubrics/enabled"):

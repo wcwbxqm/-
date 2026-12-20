@@ -115,6 +115,7 @@ async function rbOpenManage(root) {
       ${data.rubrics.length ? data.rubrics.map(r => `<div class="rb-manage-row">
         <div><b>${esc(r.name)}</b><small>${esc(r.subject)} · v${esc(r.version || 1)} · ${esc(r.updated || r.created || '')}</small></div>
         <div class="rb-actions">
+          <button type="button" class="btn ghost sm" data-history-rubric="${esc(r.id)}">历史</button>
           <button type="button" class="btn ghost sm" data-edit-rubric="${esc(r.id)}">编辑</button>
           <button type="button" class="btn ${r.enabled ? 'ghost' : 'primary'} sm" data-rubric="${esc(r.id)}" data-enabled="${r.enabled ? '1' : '0'}">${r.enabled ? '停用' : '启用'}</button>
         </div>
@@ -143,6 +144,44 @@ async function rbOpenManage(root) {
     button.onclick = () => {
       const rubric = data.rubrics.find(r => r.id === button.dataset.editRubric);
       if (rubric) rbEditRubric(root, rubric);
+    };
+  });
+  $$('[data-history-rubric]', $('#modalRoot')).forEach(button => {
+    button.onclick = () => {
+      const rubric = data.rubrics.find(r => r.id === button.dataset.historyRubric);
+      if (rubric) rbRubricHistory(root, rubric);
+    };
+  });
+}
+
+async function rbRubricHistory(root, rubric) {
+  let data;
+  try { data = await api('/api/rubrics/management/' + encodeURIComponent(rubric.id) + '/versions'); }
+  catch (err) { toast(err.message, 'err'); return; }
+  openModal(`${modalHead('版本历史 · ' + rubric.name, '恢复旧版本会生成一条新版本，不会丢失当前记录。')}
+    <div class="modal-body rb-manage">
+      ${data.versions.length ? data.versions.map(v => `<div class="rb-manage-row">
+        <div><b>v${esc(v.version)}</b><small>${esc(v.subject)} · ${esc(v.name)} · ${esc(v.created)}</small></div>
+        ${v.version === rubric.version ? '<span class="rb-note">当前版本</span>' : `<button type="button" class="btn ghost sm" data-restore-rubric="${esc(v.version)}">恢复</button>`}
+      </div>`).join('') : '<p class="rb-note">没有可显示的历史版本。</p>'}
+      <div class="rb-actions"><button type="button" class="btn ghost modal-close">关闭</button></div>
+      <p class="rb-error" role="alert"></p>
+    </div>`);
+  $$('[data-restore-rubric]', $('#modalRoot')).forEach(button => {
+    button.onclick = async () => {
+      if (button.disabled) return;
+      button.disabled = true;
+      try {
+        await api('/api/rubrics/rollback', {method: 'POST', body: {
+          id: rubric.id, version: Number(button.dataset.restoreRubric),
+        }});
+        closeModal();
+        toast('已恢复旧版本并生成新版本');
+        if (root.isConnected) rbHome(root, await api('/api/rubrics'));
+      } catch (err) {
+        $('.rb-error', $('#modalRoot')).textContent = err.message;
+        button.disabled = false;
+      }
     };
   });
 }

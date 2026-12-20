@@ -140,6 +140,7 @@ async function dxOpenManage(root) {
       ${data.families.length ? data.families.map(f => `<div class="dx-manage-row">
         <div><b>${esc(f.name)}</b><small>${esc(f.subject)} · v${esc(f.version || 1)} · ${esc(f.updated || f.created || '')}</small></div>
         <div class="dx-actions">
+          <button type="button" class="btn ghost sm" data-history-family="${esc(f.id)}">历史</button>
           <button type="button" class="btn ghost sm" data-edit-family="${esc(f.id)}">编辑</button>
           <button type="button" class="btn ${f.enabled ? 'ghost' : 'primary'} sm" data-family="${esc(f.id)}" data-enabled="${f.enabled ? '1' : '0'}">${f.enabled ? '停用' : '启用'}</button>
         </div>
@@ -168,6 +169,44 @@ async function dxOpenManage(root) {
     button.onclick = () => {
       const family = data.families.find(f => f.id === button.dataset.editFamily);
       if (family) dxEditFamily(root, family);
+    };
+  });
+  $$('[data-history-family]', $('#modalRoot')).forEach(button => {
+    button.onclick = async () => {
+      const family = data.families.find(f => f.id === button.dataset.historyFamily);
+      if (family) dxFamilyHistory(root, family);
+    };
+  });
+}
+
+async function dxFamilyHistory(root, family) {
+  let data;
+  try { data = await api('/api/diagnostics/families/' + encodeURIComponent(family.id) + '/versions'); }
+  catch (err) { toast(err.message, 'err'); return; }
+  openModal(`${modalHead('版本历史 · ' + family.name, '恢复旧版本会生成一条新版本，不会丢失当前记录。')}
+    <div class="modal-body dx-manage">
+      ${data.versions.length ? data.versions.map(v => `<div class="dx-manage-row">
+        <div><b>v${esc(v.version)}</b><small>${esc(v.subject)} · ${esc(v.name)} · ${esc(v.created)}</small></div>
+        ${v.version === family.version ? '<span class="dx-sub">当前版本</span>' : `<button type="button" class="btn ghost sm" data-restore-family="${esc(v.version)}">恢复</button>`}
+      </div>`).join('') : '<p class="dx-sub">没有可显示的历史版本。</p>'}
+      <div class="dx-actions"><button type="button" class="btn ghost modal-close">关闭</button></div>
+      <p class="dx-error" role="alert"></p>
+    </div>`);
+  $$('[data-restore-family]', $('#modalRoot')).forEach(button => {
+    button.onclick = async () => {
+      if (button.disabled) return;
+      button.disabled = true;
+      try {
+        await api('/api/diagnostics/families/rollback', {method: 'POST', body: {
+          id: family.id, version: Number(button.dataset.restoreFamily),
+        }});
+        closeModal();
+        toast('已恢复旧版本并生成新版本');
+        if (root.isConnected) dxStart(root, await api('/api/diagnostics'));
+      } catch (err) {
+        $('.dx-error', $('#modalRoot')).textContent = err.message;
+        button.disabled = false;
+      }
     };
   });
 }

@@ -704,6 +704,15 @@ class HttpTest(unittest.TestCase):
                 {"id": saved["id"], "spec": {**spec, "name": "接口测试题型（修订）"}},
             )
             self.assertEqual(updated["version"], 2)
+            versions = self.call(
+                "/api/diagnostics/families/" + saved["id"] + "/versions"
+            )["versions"]
+            self.assertEqual([item["version"] for item in versions], [2, 1])
+            restored = self.call(
+                "/api/diagnostics/families/rollback",
+                {"id": saved["id"], "version": 1},
+            )
+            self.assertEqual(restored["version"], 3)
             self.call("/api/diagnostics/families/enabled", {"id": saved["id"], "enabled": True})
             self.assertTrue(
                 any(t["id"] == saved["id"] for t in self.call("/api/diagnostics")["topics"])

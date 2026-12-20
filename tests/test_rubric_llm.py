@@ -109,6 +109,22 @@ class RubricFlowTest(unittest.TestCase):
         self.assertEqual([row["version"] for row in rows], [1, 2])
         self.assertIn("进程与线程（修订）", [r["name"] for r in rubric_llm.list_rubrics(self.conn)])
 
+    def test_history_and_rollback(self):
+        spec = rubric_llm.RubricSpec.model_validate(SPEC)
+        saved = rubric_llm.confirm(self.conn, {"spec": spec.model_dump()})
+        self.conn.commit()
+        rubric_llm.update_rubric(
+            self.conn,
+            {"id": saved["id"], "spec": {**spec.model_dump(), "name": "进程与线程（第二版）"}},
+        )
+        self.conn.commit()
+        versions = rubric_llm.list_versions(self.conn, saved["id"])
+        self.assertEqual([item["version"] for item in versions], [2, 1])
+        restored = rubric_llm.rollback(self.conn, {"id": saved["id"], "version": 1})
+        self.conn.commit()
+        self.assertEqual(restored["version"], 3)
+        self.assertIn("进程与线程", [r["name"] for r in rubric_llm.list_rubrics(self.conn)])
+
     def test_disable_hides_and_rejects_new_run(self):
         with (
             patch.object(rubric_llm.llm, "status", return_value={"enabled": True}),
