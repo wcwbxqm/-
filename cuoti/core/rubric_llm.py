@@ -13,7 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from . import llm
+from . import llm, llm_cache
 from .counterexamples import Invalid
 from .db import now_str
 
@@ -155,8 +155,12 @@ def confirm(conn, body: dict) -> dict:
     ident = "rubric_" + secrets.token_hex(12)
     now = now_str()
     conn.execute(
-        "INSERT INTO llm_rubrics(id, subject, name, spec, created, updated, enabled) VALUES(?,?,?,?,?,?,1)",
+        "INSERT INTO llm_rubrics(id, subject, name, spec, created, updated, enabled, version) VALUES(?,?,?,?,?,?,1,1)",
         (ident, spec.subject, spec.name, spec.model_dump_json(), now, now),
+    )
+    conn.execute(
+        "INSERT INTO llm_rubric_versions(id, version, spec, created) VALUES(?,?,?,?)",
+        (ident, 1, spec.model_dump_json(), now),
     )
     return {"id": ident, "name": spec.name, "subject": spec.subject}
 
@@ -173,9 +177,10 @@ def _spec(conn, topic: str) -> RubricSpec:
         raise Invalid(f"文本题型不可用：{exc}") from None
 
 
-def _judge(spec: RubricSpec, question: str, answer: str) -> dict:
-    if not llm.status().get("enabled"):
-        raise Invalid("当前未启用大模型，不能进行文本评分。")
+JUDGE_PROMPT_VERSION = "rubric-judge-v2"
+
+
+def _judge(conn, spec: RubricSpec, question: str, answer: str) -> dict:
     payload = {
         "question": question,
         "reference_answer": spec.reference_answer,
@@ -183,6 +188,18 @@ def _judge(spec: RubricSpec, question: str, answer: str) -> dict:
         "misconceptions": [item.model_dump() for item in spec.misconceptions],
         "student_answer": answer,
     }
+    cache_key = llm_cache.make_key(
+        "rubric-judge",
+        {"version": JUDGE_PROMPT_VERSION, "model": llm.status().get("model"), "payload": payload},
+    )
+    cached = llm_cache.get(conn, cache_key)
+    if isinstance(cached, dict):
+        try:
+            return Judgment.model_validate(cached).model_dump()
+        except ValidationError:
+            pass
+    if not llm.status().get("enabled"):
+        raise Invalid("当前未启用大模型，不能进行文本评分。")
     raw = llm.chat_json(JUDGE_SYSTEM, json.dumps(payload, ensure_ascii=False), temperature=0.0)
     try:
         judgment = Judgment.model_validate(raw)
@@ -192,9 +209,21 @@ def _judge(spec: RubricSpec, question: str, answer: str) -> dict:
     if judgment.verdict == "misconception":
         if judgment.misconception not in names:
             judgment = Judgment(verdict="unclear", misconception="", reason="模型给出的误解名称不在本题型列表中。")
+    elif judgment.verdict == "standard" and any(
+        item.status in ("missing", "unclear") for item in judgment.criteria
+    ):
+        judgment = judgment.model_copy(
+            update={
+                "verdict": "unclear",
+                "misconception": "",
+                "reason": "模型给出标准结论，但评分要点中有缺失或无法判断的项，已标记为需复核。",
+            }
+        )
     else:
         judgment = judgment.model_copy(update={"misconception": ""})
-    return judgment.model_dump()
+    result = judgment.model_dump()
+    llm_cache.put(conn, cache_key, result)
+    return result
 
 
 def _summary(row, spec: RubricSpec) -> dict:
@@ -241,9 +270,37 @@ def catalog(conn, include_disabled: bool = False) -> dict:
 
 def list_rubrics(conn) -> list[dict]:
     rows = conn.execute(
-        "SELECT id, subject, name, enabled, created, updated FROM llm_rubrics ORDER BY created DESC, id"
+        "SELECT id, subject, name, enabled, created, updated, version, spec FROM llm_rubrics "
+        "ORDER BY created DESC, id"
     )
     return [dict(row) for row in rows]
+
+
+def update_rubric(conn, body: dict) -> dict:
+    ident = str(body.get("id") or "").strip()
+    raw = body.get("spec")
+    if not ident or not isinstance(raw, dict):
+        raise Invalid("缺少要更新的文本题型。")
+    row = conn.execute("SELECT * FROM llm_rubrics WHERE id=?", (ident,)).fetchone()
+    if not row:
+        raise LookupError()
+    spec = _normalize(raw, str(raw.get("subject") or "").strip(), str(raw.get("name") or "").strip())
+    if conn.execute(
+        "SELECT 1 FROM llm_rubrics WHERE id<>? AND subject=? AND name=?",
+        (ident, spec.subject, spec.name),
+    ).fetchone():
+        raise Invalid("已有同名文本题型，请修改名称。")
+    version = int(row["version"] or 1) + 1
+    now = now_str()
+    conn.execute(
+        "UPDATE llm_rubrics SET subject=?, name=?, spec=?, updated=?, version=? WHERE id=?",
+        (spec.subject, spec.name, spec.model_dump_json(), now, version, ident),
+    )
+    conn.execute(
+        "INSERT INTO llm_rubric_versions(id, version, spec, created) VALUES(?,?,?,?)",
+        (ident, version, spec.model_dump_json(), now),
+    )
+    return {"id": ident, "name": spec.name, "subject": spec.subject, "version": version}
 
 
 def set_enabled(conn, ident: str, enabled: bool) -> dict:
@@ -295,7 +352,7 @@ def start(conn, body: dict) -> dict:
     spec = _spec(conn, topic)
     if not conn.execute("SELECT enabled FROM llm_rubrics WHERE id=?", (topic,)).fetchone()[0]:
         raise Invalid("该文本题型已停用，请选择题型列表中的其他题型。")
-    judgment = _judge(spec, spec.question, answer)
+    judgment = _judge(conn, spec, spec.question, answer)
     now = now_str()
     uid = secrets.token_hex(16)
     state = {
@@ -326,7 +383,7 @@ def answer(conn, uid: str, body: dict) -> dict:
         raise Invalid("请填写文字答案。")
     spec = _spec(conn, row["topic"])
     question = spec.contrast if phase == "contrast" else spec.transfer
-    judgment = _judge(spec, question, answer_text)
+    judgment = _judge(conn, spec, question, answer_text)
     history.append(
         {"stage": phase, "question": question, "answer": answer_text, "judgment": judgment}
     )

@@ -33,13 +33,23 @@ CREATE TABLE IF NOT EXISTS diagnostic_observations(
   kp_id TEXT, day TEXT, run_id TEXT, correct INTEGER, PRIMARY KEY(kp_id,day));
 CREATE TABLE IF NOT EXISTS llm_families(
   id TEXT PRIMARY KEY, subject TEXT NOT NULL, name TEXT NOT NULL, spec TEXT NOT NULL,
-  created TEXT NOT NULL, updated TEXT, enabled INTEGER NOT NULL DEFAULT 1);
+  created TEXT NOT NULL, updated TEXT, enabled INTEGER NOT NULL DEFAULT 1,
+  version INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS llm_rubrics(
   id TEXT PRIMARY KEY, subject TEXT NOT NULL, name TEXT NOT NULL, spec TEXT NOT NULL,
-  created TEXT NOT NULL, updated TEXT, enabled INTEGER NOT NULL DEFAULT 1);
+  created TEXT NOT NULL, updated TEXT, enabled INTEGER NOT NULL DEFAULT 1,
+  version INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS llm_family_versions(
+  id TEXT NOT NULL, version INTEGER NOT NULL, spec TEXT NOT NULL, created TEXT NOT NULL,
+  PRIMARY KEY(id, version));
+CREATE TABLE IF NOT EXISTS llm_rubric_versions(
+  id TEXT NOT NULL, version INTEGER NOT NULL, spec TEXT NOT NULL, created TEXT NOT NULL,
+  PRIMARY KEY(id, version));
 CREATE TABLE IF NOT EXISTS rubric_runs(
   id TEXT PRIMARY KEY, topic TEXT NOT NULL, phase TEXT NOT NULL, created TEXT NOT NULL,
   updated TEXT NOT NULL, payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS llm_cache(
+  cache_key TEXT PRIMARY KEY, payload TEXT NOT NULL, created TEXT NOT NULL);
 
 CREATE TABLE IF NOT EXISTS users(
   id TEXT PRIMARY KEY, name TEXT, grade TEXT, created_at TEXT);
@@ -156,7 +166,17 @@ def init_db(db_path: Path | str | None = None, reset: bool = False) -> None:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN updated TEXT")
         if "enabled" not in fields:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
+        if "version" not in fields:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
         conn.execute(f"UPDATE {table} SET updated=created WHERE updated IS NULL")
+    conn.execute(
+        "INSERT OR IGNORE INTO llm_family_versions(id, version, spec, created) "
+        "SELECT id, version, spec, COALESCE(updated, created) FROM llm_families"
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO llm_rubric_versions(id, version, spec, created) "
+        "SELECT id, version, spec, COALESCE(updated, created) FROM llm_rubrics"
+    )
     conn.commit()
     _seed(conn)
     _split_408_courses(conn)

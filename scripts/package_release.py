@@ -72,6 +72,7 @@ CORE = [
     "importer",
     "kg",
     "llm",
+    "llm_cache",
     "ocr",
     "personal",
     "plan",

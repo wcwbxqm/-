@@ -716,6 +716,32 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"error": f"模型调用失败：{exc}"}, 400)
             finally:
                 conn.close()
+        if path == "/api/diagnostics/families/update":
+            conn = get_conn()
+            try:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    result = family_llm.update_family(conn, body)
+                return self.json(result)
+            except Invalid as exc:
+                return self.json({"error": str(exc)}, 400)
+            except LookupError:
+                return self.json({"error": "找不到要更新的扩展题型。"}, 404)
+            finally:
+                conn.close()
+        if path == "/api/rubrics/update":
+            conn = get_conn()
+            try:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    result = rubric_llm.update_rubric(conn, body)
+                return self.json(result)
+            except Invalid as exc:
+                return self.json({"error": str(exc)}, 400)
+            except LookupError:
+                return self.json({"error": "找不到要更新的文本题型。"}, 404)
+            finally:
+                conn.close()
         if path in ("/api/diagnostics/families/enabled", "/api/rubrics/enabled"):
             conn = get_conn()
             ident = str(body.get("id") or "").strip()

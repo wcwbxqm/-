@@ -138,8 +138,11 @@ async function dxOpenManage(root) {
   openModal(`${modalHead('管理扩展数值题型','停用后不再出现在题型列表；已有验证记录仍可查看。')}
     <div class="modal-body dx-manage">
       ${data.families.length ? data.families.map(f => `<div class="dx-manage-row">
-        <div><b>${esc(f.name)}</b><small>${esc(f.subject)} · ${esc(f.updated || f.created || '')}</small></div>
-        <button type="button" class="btn ${f.enabled ? 'ghost' : 'primary'} sm" data-family="${esc(f.id)}" data-enabled="${f.enabled ? '1' : '0'}">${f.enabled ? '停用' : '启用'}</button>
+        <div><b>${esc(f.name)}</b><small>${esc(f.subject)} · v${esc(f.version || 1)} · ${esc(f.updated || f.created || '')}</small></div>
+        <div class="dx-actions">
+          <button type="button" class="btn ghost sm" data-edit-family="${esc(f.id)}">编辑</button>
+          <button type="button" class="btn ${f.enabled ? 'ghost' : 'primary'} sm" data-family="${esc(f.id)}" data-enabled="${f.enabled ? '1' : '0'}">${f.enabled ? '停用' : '启用'}</button>
+        </div>
       </div>`).join('') : '<p class="dx-sub">还没有模型扩展题型。</p>'}
       <div class="dx-actions"><button type="button" class="btn ghost modal-close">关闭</button></div>
       <p class="dx-error" role="alert"></p>
@@ -161,6 +164,44 @@ async function dxOpenManage(root) {
       }
     };
   });
+  $$('[data-edit-family]', $('#modalRoot')).forEach(button => {
+    button.onclick = () => {
+      const family = data.families.find(f => f.id === button.dataset.editFamily);
+      if (family) dxEditFamily(root, family);
+    };
+  });
+}
+
+function dxEditFamily(root, family) {
+  let spec;
+  try { spec = JSON.parse(family.spec); } catch (err) { toast('题型定义无法读取', 'err'); return; }
+  openModal(`${modalHead('编辑扩展数值题型', '保存前会重新校验表达式、参数和模板；成功后版本号增加。')}
+    <div class="modal-body dx-spec">
+      <div class="field"><label for="dxEditSpec">题型定义（JSON）</label>
+        <textarea id="dxEditSpec" maxlength="12000" style="min-height:430px">${esc(JSON.stringify(spec, null, 2))}</textarea></div>
+      <p class="dx-note">修改后点击保存，服务端会重新执行完整校验并记录新版本。</p>
+      <div class="dx-actions"><button type="button" class="btn primary" id="dxSaveSpec">保存</button>
+        <button type="button" class="btn ghost modal-close">取消</button></div>
+      <p class="dx-error" role="alert"></p>
+    </div>`);
+  const button = $('#dxSaveSpec');
+  const error = $('.dx-error', $('#modalRoot'));
+  button.onclick = async () => {
+    let next;
+    try { next = JSON.parse($('#dxEditSpec').value); }
+    catch (err) { error.textContent = 'JSON 格式不正确：' + err.message; return; }
+    button.disabled = true;
+    error.textContent = '';
+    try {
+      await api('/api/diagnostics/families/update', {method: 'POST', body: {id: family.id, spec: next}});
+      closeModal();
+      toast('题型已更新');
+      if (root.isConnected) dxStart(root, await api('/api/diagnostics'));
+    } catch (err) {
+      error.textContent = err.message;
+      button.disabled = false;
+    }
+  };
 }
 
 function dxOpenExtend(root, data) {

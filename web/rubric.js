@@ -106,8 +106,11 @@ async function rbOpenManage(root) {
   openModal(`${modalHead('管理扩展文本题型','停用后不再出现在题型列表；已有评分记录仍可查看。')}
     <div class="modal-body rb-manage">
       ${data.rubrics.length ? data.rubrics.map(r => `<div class="rb-manage-row">
-        <div><b>${esc(r.name)}</b><small>${esc(r.subject)} · ${esc(r.updated || r.created || '')}</small></div>
-        <button type="button" class="btn ${r.enabled ? 'ghost' : 'primary'} sm" data-rubric="${esc(r.id)}" data-enabled="${r.enabled ? '1' : '0'}">${r.enabled ? '停用' : '启用'}</button>
+        <div><b>${esc(r.name)}</b><small>${esc(r.subject)} · v${esc(r.version || 1)} · ${esc(r.updated || r.created || '')}</small></div>
+        <div class="rb-actions">
+          <button type="button" class="btn ghost sm" data-edit-rubric="${esc(r.id)}">编辑</button>
+          <button type="button" class="btn ${r.enabled ? 'ghost' : 'primary'} sm" data-rubric="${esc(r.id)}" data-enabled="${r.enabled ? '1' : '0'}">${r.enabled ? '停用' : '启用'}</button>
+        </div>
       </div>`).join('') : '<p class="rb-note">还没有模型扩展文本题型。</p>'}
       <div class="rb-actions"><button type="button" class="btn ghost modal-close">关闭</button></div>
       <p class="rb-error" role="alert"></p>
@@ -129,6 +132,44 @@ async function rbOpenManage(root) {
       }
     };
   });
+  $$('[data-edit-rubric]', $('#modalRoot')).forEach(button => {
+    button.onclick = () => {
+      const rubric = data.rubrics.find(r => r.id === button.dataset.editRubric);
+      if (rubric) rbEditRubric(root, rubric);
+    };
+  });
+}
+
+function rbEditRubric(root, rubric) {
+  let spec;
+  try { spec = JSON.parse(rubric.spec); } catch (err) { toast('题型定义无法读取', 'err'); return; }
+  openModal(`${modalHead('编辑扩展文本题型', '保存前会重新校验题目、参考答案和评分要点；成功后版本号增加。')}
+    <div class="modal-body rb-spec">
+      <div class="field"><label for="rbEditSpec">题型定义（JSON）</label>
+        <textarea id="rbEditSpec" maxlength="12000" style="min-height:430px">${esc(JSON.stringify(spec, null, 2))}</textarea></div>
+      <p class="rb-note">修改后点击保存，服务端会重新执行完整校验并记录新版本。</p>
+      <div class="rb-actions"><button type="button" class="btn primary" id="rbSaveSpec">保存</button>
+        <button type="button" class="btn ghost modal-close">取消</button></div>
+      <p class="rb-error" role="alert"></p>
+    </div>`);
+  const button = $('#rbSaveSpec');
+  const error = $('.rb-error', $('#modalRoot'));
+  button.onclick = async () => {
+    let next;
+    try { next = JSON.parse($('#rbEditSpec').value); }
+    catch (err) { error.textContent = 'JSON 格式不正确：' + err.message; return; }
+    button.disabled = true;
+    error.textContent = '';
+    try {
+      await api('/api/rubrics/update', {method: 'POST', body: {id: rubric.id, spec: next}});
+      closeModal();
+      toast('文本题型已更新');
+      if (root.isConnected) rbHome(root, await api('/api/rubrics'));
+    } catch (err) {
+      error.textContent = err.message;
+      button.disabled = false;
+    }
+  };
 }
 
 function rbOpenExtend(root, data) {

@@ -157,6 +157,29 @@ class FamilyLifecycleTest(unittest.TestCase):
         self.assertEqual(match["params"], [4, 20])
         self.assertEqual(match["name"], "平均数")
 
+    def test_match_result_is_cached(self):
+        saved = family_llm.confirm(self.conn, {"spec": SPEC})
+        self.conn.commit()
+        question = {"id": "Q9002", "subject": "测试学科", "stem": "4 个物品总价 20 元，平均每个多少元？"}
+        with (
+            patch.object(family_llm.llm, "status", return_value={"enabled": True, "model": "test"}),
+            patch.object(
+                family_llm.llm,
+                "chat_json",
+                return_value={"topic": saved["id"], "params": [4, 20]},
+            ) as chat,
+        ):
+            first = family_llm.match_question(self.conn, question)
+        with (
+            patch.object(family_llm.llm, "status", return_value={"enabled": True, "model": "test"}),
+            patch.object(family_llm.llm, "chat_json", side_effect=AssertionError("缓存未命中")) as second,
+        ):
+            cached = family_llm.match_question(self.conn, question)
+        self.assertEqual(first["params"], cached["params"])
+        self.assertTrue(cached["cached"])
+        self.assertEqual(chat.call_count, 1)
+        self.assertEqual(second.call_count, 0)
+
     def test_disable_hides_family_and_rejects_start(self):
         from cuoti.core import diagnostics as dx
 
@@ -168,6 +191,22 @@ class FamilyLifecycleTest(unittest.TestCase):
         self.assertFalse(any(t["id"] == saved["id"] for t in dx.catalog(self.conn)["topics"]))
         with self.assertRaises(Invalid):
             dx.start(self.conn, {"topic": saved["id"], "params": SPEC["default"], "answer": "5"})
+
+    def test_update_family_versions_spec(self):
+        saved = family_llm.confirm(self.conn, {"spec": SPEC})
+        self.conn.commit()
+        updated = family_llm.update_family(
+            self.conn,
+            {"id": saved["id"], "spec": {**SPEC, "name": "平均数（修订）"}},
+        )
+        self.conn.commit()
+        self.assertEqual(updated["version"], 2)
+        rows = self.conn.execute(
+            "SELECT version, spec FROM llm_family_versions WHERE id=? ORDER BY version",
+            (saved["id"],),
+        ).fetchall()
+        self.assertEqual([row["version"] for row in rows], [1, 2])
+        self.assertEqual(family_llm.accepted_families(self.conn)[saved["id"]].name, "平均数（修订）")
 
     def test_duplicate_name_rejected(self):
         first = family_llm.confirm(self.conn, {"spec": SPEC})

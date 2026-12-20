@@ -88,6 +88,27 @@ class RubricFlowTest(unittest.TestCase):
         self.assertEqual(judgment["verdict"], "unclear")
         self.assertEqual(judgment["misconception"], "")
 
+    def test_update_rubric_versions_spec(self):
+        with (
+            patch.object(rubric_llm.llm, "status", return_value={"enabled": True}),
+            patch.object(rubric_llm.llm, "chat_json", return_value=SPEC),
+        ):
+            spec = rubric_llm.propose(self.conn, {"subject": "操作系统", "topic": "进程与线程"})["spec"]
+        saved = rubric_llm.confirm(self.conn, {"spec": spec})
+        self.conn.commit()
+        updated = rubric_llm.update_rubric(
+            self.conn,
+            {"id": saved["id"], "spec": {**spec, "name": "进程与线程（修订）"}},
+        )
+        self.conn.commit()
+        self.assertEqual(updated["version"], 2)
+        rows = self.conn.execute(
+            "SELECT version FROM llm_rubric_versions WHERE id=? ORDER BY version",
+            (saved["id"],),
+        ).fetchall()
+        self.assertEqual([row["version"] for row in rows], [1, 2])
+        self.assertIn("进程与线程（修订）", [r["name"] for r in rubric_llm.list_rubrics(self.conn)])
+
     def test_disable_hides_and_rejects_new_run(self):
         with (
             patch.object(rubric_llm.llm, "status", return_value={"enabled": True}),
@@ -101,6 +122,27 @@ class RubricFlowTest(unittest.TestCase):
         self.assertFalse(any(t["id"] == saved["id"] for t in rubric_llm.catalog(self.conn)["topics"]))
         with self.assertRaises(Invalid):
             rubric_llm.start(self.conn, {"topic": saved["id"], "answer": "线程有独立地址空间。"})
+
+    def test_criteria_missing_downgrades_standard(self):
+        with (
+            patch.object(rubric_llm.llm, "status", return_value={"enabled": True}),
+            patch.object(rubric_llm.llm, "chat_json", return_value=SPEC),
+        ):
+            spec = rubric_llm.propose(self.conn, {"subject": "操作系统", "topic": "进程与线程"})["spec"]
+        saved = rubric_llm.confirm(self.conn, {"spec": spec})
+        self.conn.commit()
+        judged = {
+            "verdict": "standard",
+            "misconception": "",
+            "reason": "看起来正确",
+            "criteria": [{"criterion": "指出调度单位", "status": "missing", "evidence": ""}],
+        }
+        with (
+            patch.object(rubric_llm.llm, "status", return_value={"enabled": True}),
+            patch.object(rubric_llm.llm, "chat_json", return_value=judged),
+        ):
+            run = rubric_llm.start(self.conn, {"topic": saved["id"], "answer": "线程是调度单位。"})
+        self.assertEqual(run["history"][0]["judgment"]["verdict"], "unclear")
 
     def test_requires_model(self):
         with (
