@@ -49,7 +49,7 @@ function dxList(items) {
 function dxForm(unit, label) {
   return `<form id="dxAnswerForm" class="dx-form">
     <label for="dxAnswer">你的答案${unit ? '（'+esc(unit)+'）' : ''}</label>
-    <div><input type="text" id="dxAnswer" maxlength="30" autocomplete="off" placeholder="填准确值，循环小数写成分数" required>
+    <div><input type="text" id="dxAnswer" maxlength="30" autocomplete="off" placeholder="填数值；分数可写成 3/4，近似题可写小数" required>
       <button type="submit" class="btn primary">${label}</button></div>
     <p class="dx-error" role="alert"></p>
   </form>`;
@@ -146,7 +146,7 @@ function dxOpenExtend(root, data) {
           <textarea id="dxExtendExample" maxlength="2000" placeholder="给模型一个具体例子，便于提取变量和标准算式"></textarea></div>
         <div class="field"><label for="dxExtendAnswer">示例答案（可选）</label>
           <input id="dxExtendAnswer" type="text" maxlength="60" placeholder="如果有，用它核对标准算式"></div>
-        <p class="dx-sub">模型生成的公式必须经过核对。当前只支持答案可写成有理数算式的数值题。</p>
+        <p class="dx-sub">模型生成的公式必须经过核对。当前支持精确分数和实数近似两类数值题。</p>
         <div class="dx-actions">
           <button type="submit" class="btn primary" id="dxGenerate">生成题型草案</button>
           <button type="button" class="btn ghost modal-close">取消</button>
@@ -194,7 +194,8 @@ function dxExtendPreview(root, data, result) {
     <div class="modal-body dx-spec">
       <p class="dx-note">${esc(result.note)}</p>
       <section><h3>默认参数</h3><p>${fields}</p><p>${esc(s.constraint)}</p></section>
-      <section><h3>标准解法</h3><p><code>${esc(s.standard_name)}：${esc(s.standard)}</code></p></section>
+      <section><h3>标准解法</h3><p><code>${esc(s.standard_name)}：${esc(s.standard)}</code></p>
+        <p class="dx-sub">判分方式：${s.approx ? '近似数值，允许小数误差' : '精确分数'}。</p></section>
       <section><h3>错误解法</h3><table>
         <thead><tr><th>名称</th><th>算式</th></tr></thead><tbody>${wrong}</tbody></table></section>
       <section><h3>题干模板</h3><p>${esc(s.question)}</p>

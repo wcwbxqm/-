@@ -10,9 +10,11 @@ from .counterexamples import (
     FAMILIES,
     Invalid,
     candidates,
+    display_value,
     from_question,
     matching,
     number,
+    same_value,
     select_probe,
     simple_example,
     transfer,
@@ -149,7 +151,7 @@ def _result(f, history):
                 "name": f.rules[j],
                 "standard": j == 0,
                 "fits": j in live,
-                "values": [str(f.predict(a["params"])[j]) for a in history],
+                "values": [display_value(f.predict(a["params"])[j]) for a in history],
             }
             for j in shown
         ],
@@ -181,8 +183,8 @@ def _contrast(f, initial):
         rows.append(
             {
                 "value": y[axis],
-                "correct": str(pred[0]),
-                "predicted": str(pred[j]),
+                "correct": display_value(pred[0]),
+                "predicted": display_value(pred[j]),
                 "explain": f.correction(y),
             }
         )
@@ -238,7 +240,7 @@ def _attempt(f, stage, x, raw, now):
         "stage": stage,
         "params": x,
         "answer": str(answer),
-        "correct": answer == f.predict(x)[0],
+        "correct": same_value(f, f.predict(x)[0], answer),
         "ts": now,
     }
 

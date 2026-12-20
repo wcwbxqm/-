@@ -43,6 +43,8 @@ class Family:
     rules: tuple
     solve: Callable
     constraint: str
+    approx: bool = False
+    tolerance: float = 1e-4
 
     def check(self, x):
         if (
@@ -55,13 +57,36 @@ class Family:
         return tuple(x)
 
     def predict(self, x):
-        return tuple(F(y) for y in self.solve(*x))
+        values = tuple(self.solve(*x))
+        if self.approx:
+            return tuple(float(y) for y in values)
+        return tuple(F(y) for y in values)
 
     def prompt(self, x, fresh=False):
         return (self.transfer if fresh else self.question).format(*x).replace("+ -", "− ")
 
     def correction(self, x):
-        return self.explain.format(*x) + " = " + str(self.predict(x)[0]) + " " + self.unit
+        return self.explain.format(*x) + " = " + display_value(self.predict(x)[0]) + " " + self.unit
+
+
+def is_integral(value) -> bool:
+    if isinstance(value, F):
+        return value.denominator == 1
+    return abs(float(value) - round(float(value))) <= 1e-9
+
+
+def same_value(family, predicted, observed) -> bool:
+    """精确题型按分数比较；近似题型允许小数误差。"""
+    if not getattr(family, "approx", False):
+        return predicted == observed
+    left, right = float(predicted), float(observed)
+    return abs(left - right) <= max(float(getattr(family, "tolerance", 1e-4)), 1e-4 * max(abs(left), abs(right)))
+
+
+def display_value(value) -> str:
+    if isinstance(value, float):
+        return f"{value:.6g}"
+    return str(value)
 
 
 FAMILIES = {
@@ -278,7 +303,7 @@ def matching(family, history):
     possible = set(range(len(family.rules)))
     for h in history:
         predictions = family.predict(h["params"])
-        possible = {j for j in possible if predictions[j] == number(h["answer"])}
+        possible = {j for j in possible if same_value(family, predictions[j], number(h["answer"]))}
     return sorted(possible)
 
 
@@ -309,7 +334,7 @@ def select_probe(family, history):
         distinct = all(pred[j] != pred[0] for j in rivals if j)
         gain = entropy([pred[j] for j in rivals])
         distance = sum(abs(a - b) for a, b in zip(origin, y))
-        return (round(gain, 10), distinct, pred[0].denominator == 1, -distance)
+        return (round(gain, 10), distinct, is_integral(pred[0]), -distance)
 
     options = [y for y in candidates(family, origin) if y not in seen]
     return max(options, key=rank) if options else None
@@ -327,7 +352,7 @@ def simple_example(family, j, initial):
         a, b = pred[0], pred[j]
         if a == b:
             continue
-        score = (a.denominator != 1 or b.denominator != 1, a != 0, abs(a) + abs(b), sum(abs(v) for v in x))
+        score = (not is_integral(a) or not is_integral(b), a != 0, abs(a) + abs(b), sum(abs(v) for v in x))
         options.append((score, x))
     if not options:
         return None
@@ -335,7 +360,7 @@ def simple_example(family, j, initial):
     return {
         "question": family.prompt(x),
         "solution": family.correction(x),
-        "predicted": str(family.predict(x)[j]),
+        "predicted": display_value(family.predict(x)[j]),
         "params": x,
     }
 
@@ -357,7 +382,7 @@ def transfer(family, history):
         if x in seen or not family.valid(*x):
             continue
         pred = family.predict(x)
-        if pred[0] in pred[1:] or pred[0].denominator != 1:
+        if pred[0] in pred[1:] or not is_integral(pred[0]):
             continue
         rank = (pred[0] not in old_values, sum(a != b for a, b in zip(x, source)), len(set(pred)))
         if score is None or rank > score:

@@ -71,6 +71,36 @@ class FamilySpecTest(unittest.TestCase):
         with self.assertRaises(Exception):
             validate_family(FamilySpec.model_validate(raw))
 
+    def test_approx_family_supports_irrational_expression(self):
+        raw = {
+            **SPEC,
+            "name": "圆面积",
+            "approx": True,
+            "unit": "平方厘米",
+            "fields": ["半径"],
+            "default": [2],
+            "pools": [[1, 2, 3, 4]],
+            "valid": "x1 >= 1",
+            "standard_name": "半径平方乘圆周率",
+            "standard": "pi * x1 ** 2",
+            "wrong": [
+                {"name": "忘记乘二分之一", "expression": "pi * x1 ** 2 / 2"},
+                {"name": "忘记平方", "expression": "pi * x1"},
+            ],
+            "question": "半径为 {0} 的圆面积是多少？",
+            "transfer": "一个半径 {0} 的圆形场地面积是多少？",
+            "explain": "圆面积为 π × 半径²",
+            "constraint": "半径为正整数",
+        }
+        spec = FamilySpec.model_validate(raw)
+        report = validate_family(spec, "12.5664")
+        self.assertTrue(report.reference_checked)
+        family = build_family(spec)
+        self.assertAlmostEqual(family.predict((2,))[0], 12.566370614, places=6)
+        # 两种错误式在默认参数下都与标准结果不同，且彼此不同。
+        self.assertNotAlmostEqual(family.predict((2,))[0], family.predict((2,))[1])
+        self.assertNotAlmostEqual(family.predict((2,))[0], family.predict((2,))[2])
+
 
 class FamilyLifecycleTest(unittest.TestCase):
     def setUp(self):

@@ -19,7 +19,7 @@ from fractions import Fraction
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import llm
-from .counterexamples import FAMILIES, Family, Invalid, number
+from .counterexamples import FAMILIES, Family, Invalid, display_value, number
 
 VARS = ("x1", "x2", "x3", "x4", "x5")
 MAX_EXPR = 400
@@ -158,6 +158,135 @@ def _eval(node: ast.AST, env: dict[str, Fraction]) -> Fraction | bool:
     raise _ExpressionError("表达式包含不支持的语法")
 
 
+def _as_float(value) -> float:
+    if isinstance(value, bool):
+        raise _ExpressionError("布尔值不能参与数值计算")
+    if isinstance(value, (int, float, Fraction)):
+        number_value = float(value)
+        if not math.isfinite(number_value):
+            raise _ExpressionError("算式结果必须是有限数")
+        return number_value
+    raise _ExpressionError("表达式只能返回数值")
+
+
+def _eval_float(node: ast.AST, env: dict[str, float]) -> float | bool:
+    if isinstance(node, ast.Expression):
+        return _eval_float(node.body, env)
+    if isinstance(node, ast.Constant):
+        return _as_float(node.value)
+    if isinstance(node, ast.Name):
+        if node.id not in env:
+            raise _ExpressionError(f"未知变量或常量 {node.id}")
+        return env[node.id]
+    if isinstance(node, ast.UnaryOp):
+        value = _eval_float(node.operand, env)
+        if isinstance(value, bool):
+            raise _ExpressionError("布尔值不能参与数值计算")
+        if isinstance(node.op, ast.USub):
+            return -value
+        if isinstance(node.op, ast.UAdd):
+            return value
+        if isinstance(node.op, ast.Not):
+            return not value
+        raise _ExpressionError("不支持的运算符")
+    if isinstance(node, ast.BinOp):
+        left = _eval_float(node.left, env)
+        right = _eval_float(node.right, env)
+        if isinstance(left, bool) or isinstance(right, bool):
+            raise _ExpressionError("布尔值不能参与数值计算")
+        try:
+            if isinstance(node.op, ast.Add):
+                return left + right
+            if isinstance(node.op, ast.Sub):
+                return left - right
+            if isinstance(node.op, ast.Mult):
+                return left * right
+            if isinstance(node.op, ast.Div):
+                if right == 0:
+                    raise _ExpressionError("除数不能为零")
+                return left / right
+            if isinstance(node.op, ast.FloorDiv):
+                if right == 0:
+                    raise _ExpressionError("除数不能为零")
+                return float(left // right)
+            if isinstance(node.op, ast.Mod):
+                if right == 0:
+                    raise _ExpressionError("除数不能为零")
+                return left % right
+            if isinstance(node.op, ast.Pow):
+                if abs(right) > 50:
+                    raise _ExpressionError("指数绝对值不能超过 50")
+                return left ** right
+        except _ExpressionError:
+            raise
+        except (ArithmeticError, ValueError):
+            raise _ExpressionError("算式无法计算") from None
+        raise _ExpressionError("不支持的运算符")
+    if isinstance(node, ast.BoolOp):
+        if isinstance(node.op, ast.And):
+            for value in node.values:
+                if not _truth(_eval_float(value, env)):
+                    return False
+            return True
+        if isinstance(node.op, ast.Or):
+            for value in node.values:
+                if _truth(_eval_float(value, env)):
+                    return True
+            return False
+        raise _ExpressionError("不支持的逻辑运算")
+    if isinstance(node, ast.Compare):
+        left = _eval_float(node.left, env)
+        for op, comparator in zip(node.ops, node.comparators):
+            right = _eval_float(comparator, env)
+            if isinstance(left, bool) or isinstance(right, bool):
+                raise _ExpressionError("布尔值不能比较")
+            if isinstance(op, ast.Lt):
+                ok = left < right
+            elif isinstance(op, ast.LtE):
+                ok = left <= right
+            elif isinstance(op, ast.Gt):
+                ok = left > right
+            elif isinstance(op, ast.GtE):
+                ok = left >= right
+            elif isinstance(op, ast.Eq):
+                ok = left == right
+            elif isinstance(op, ast.NotEq):
+                ok = left != right
+            else:
+                raise _ExpressionError("不支持的比较运算")
+            if not ok:
+                return False
+            left = right
+        return True
+    if isinstance(node, ast.Call):
+        allowed = {"min", "max", "abs", "floor", "ceil", "sqrt", "sin", "cos", "tan", "log", "log10", "exp"}
+        if not isinstance(node.func, ast.Name) or node.func.id not in allowed:
+            raise _ExpressionError("只支持 min、max、abs、floor、ceil、sqrt、sin、cos、tan、log、log10、exp")
+        if node.keywords:
+            raise _ExpressionError("函数不支持关键字参数")
+        if any(isinstance(arg, ast.Starred) for arg in node.args):
+            raise _ExpressionError("函数不支持展开参数")
+        args = [_eval_float(arg, env) for arg in node.args]
+        if any(isinstance(value, bool) for value in args):
+            raise _ExpressionError("布尔值不能参与数值计算")
+        name = node.func.id
+        if name == "abs" and len(args) == 1:
+            return abs(args[0])
+        if name == "floor" and len(args) == 1:
+            return float(math.floor(args[0]))
+        if name == "ceil" and len(args) == 1:
+            return float(math.ceil(args[0]))
+        if name in {"min", "max"} and args:
+            return min(args) if name == "min" else max(args)
+        if name in {"sqrt", "sin", "cos", "tan", "log", "log10", "exp"} and len(args) == 1:
+            try:
+                return float(getattr(math, name)(args[0]))
+            except ValueError:
+                raise _ExpressionError(f"{name} 的参数超出定义域") from None
+        raise _ExpressionError(f"{name} 的参数个数不正确")
+    raise _ExpressionError("表达式包含不支持的语法")
+
+
 def _truth(value) -> bool:
     if isinstance(value, bool):
         return value
@@ -196,6 +325,22 @@ def eval_bool(expr: str, env: dict[str, Fraction]) -> bool:
     return value
 
 
+def eval_num_approx(expr: str, env: dict[str, float]) -> float:
+    tree = _parse(expr)
+    value = _eval_float(tree, env)
+    if isinstance(value, bool):
+        raise _ExpressionError("算式必须返回数值")
+    return float(value)
+
+
+def eval_bool_approx(expr: str, env: dict[str, float]) -> bool:
+    tree = _parse(expr, "条件")
+    value = _eval_float(tree, env)
+    if not isinstance(value, bool):
+        raise _ExpressionError("valid 必须是布尔条件")
+    return value
+
+
 class WrongRule(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=2, max_length=40)
@@ -207,6 +352,7 @@ class FamilySpec(BaseModel):
 
     subject: str = Field(min_length=1, max_length=40)
     name: str = Field(min_length=2, max_length=40)
+    approx: bool = False
     kp: str = Field(default="", max_length=100)
     unit: str = Field(default="", max_length=20)
     fields: list[str] = Field(min_length=1, max_length=5)
@@ -230,8 +376,18 @@ class ValidationReport:
     reference_checked: bool
 
 
-def _env(values) -> dict[str, Fraction]:
+def _env(values, approx: bool = False):
+    if approx:
+        env = {VARS[i]: float(value) for i, value in enumerate(values)}
+        env.update(pi=math.pi, e=math.e)
+        return env
     return {VARS[i]: Fraction(int(value)) for i, value in enumerate(values)}
+
+
+def _same_number(left, right, approx: bool) -> bool:
+    if not approx:
+        return left == right
+    return abs(float(left) - float(right)) <= max(1e-7, 1e-7 * max(abs(float(left)), abs(float(right))))
 
 
 def _validate_shape(spec: FamilySpec) -> None:
@@ -268,6 +424,9 @@ def _validate_shape(spec: FamilySpec) -> None:
 
 def validate_family(spec: FamilySpec, reference_answer: str = "") -> ValidationReport:
     _validate_shape(spec)
+    approx = spec.approx
+    number_fn = eval_num_approx if approx else eval_num
+    bool_fn = eval_bool_approx if approx else eval_bool
     points = [tuple(spec.default)]
     for i, pool in enumerate(spec.pools):
         for value in pool:
@@ -278,7 +437,7 @@ def validate_family(spec: FamilySpec, reference_answer: str = "") -> ValidationR
     valid_points = []
     for point in unique_points:
         try:
-            if eval_bool(spec.valid, _env(point)):
+            if bool_fn(spec.valid, _env(point, approx)):
                 valid_points.append(point)
         except _ExpressionError as exc:
             raise Invalid(f"valid 条件无法计算：{exc}") from None
@@ -286,12 +445,12 @@ def validate_family(spec: FamilySpec, reference_answer: str = "") -> ValidationR
         raise Invalid("默认参数不满足 valid 条件。")
     if len(valid_points) < 2:
         raise Invalid("参数池中没有足够的合法变式，无法生成对照题。")
-    predictions: dict[str, list[Fraction]] = {}
+    predictions: dict[str, list] = {}
     for expression in [spec.standard, *(rule.expression for rule in spec.wrong)]:
         values = []
         for point in valid_points:
             try:
-                values.append(eval_num(expression, _env(point)))
+                values.append(number_fn(expression, _env(point, approx)))
             except _ExpressionError as exc:
                 raise Invalid(f"算式无法计算：{exc}") from None
         predictions[expression] = values
@@ -299,10 +458,10 @@ def validate_family(spec: FamilySpec, reference_answer: str = "") -> ValidationR
     wrong_values = []
     for index, rule in enumerate(spec.wrong):
         values = predictions[rule.expression]
-        if all(a == b for a, b in zip(standard_values, values)):
+        if all(_same_number(a, b, approx) for a, b in zip(standard_values, values)):
             raise Invalid(f"错误解法「{rule.name}」在所有合法变式上都与标准解法相同。")
         for old in spec.wrong[:index]:
-            if all(a == b for a, b in zip(values, predictions[old.expression])):
+            if all(_same_number(a, b, approx) for a, b in zip(values, predictions[old.expression])):
                 raise Invalid(f"错误解法「{rule.name}」与「{old.name}」在所有合法变式上等价。")
         wrong_values.append(values)
     reference_checked = False
@@ -314,11 +473,17 @@ def validate_family(spec: FamilySpec, reference_answer: str = "") -> ValidationR
             expected = None
         if expected is None:
             raise Invalid("示例答案必须是整数、小数或分数。")
-        if standard_values[0] != expected:
+        if approx:
+            expected_value = float(expected)
+            if abs(float(standard_values[0]) - expected_value) > max(
+                1e-4, 1e-4 * max(abs(float(standard_values[0])), abs(expected_value))
+            ):
+                raise Invalid("标准算式在默认参数下与示例答案不一致。")
+        elif not _same_number(standard_values[0], expected, False):
             raise Invalid("标准算式在默认参数下与示例答案不一致。")
         reference_checked = True
     return ValidationReport(
-        standard_at_default=str(standard_values[0]),
+        standard_at_default=display_value(standard_values[0]),
         rules=(spec.standard_name, *(rule.name for rule in spec.wrong)),
         checked_samples=len(valid_points),
         reference_checked=reference_checked,
@@ -326,18 +491,21 @@ def validate_family(spec: FamilySpec, reference_answer: str = "") -> ValidationR
 
 
 def build_family(spec: FamilySpec) -> Family:
+    number_fn = eval_num_approx if spec.approx else eval_num
+    bool_fn = eval_bool_approx if spec.approx else eval_bool
+
     def valid_fn(*values):
         try:
-            return eval_bool(spec.valid, _env(values))
+            return bool_fn(spec.valid, _env(values, spec.approx))
         except _ExpressionError as exc:
             raise Invalid(f"参数不满足题型约束：{exc}") from None
 
     def solve_fn(*values):
-        env = _env(values)
+        env = _env(values, spec.approx)
         results = []
         for expression in [spec.standard, *(rule.expression for rule in spec.wrong)]:
             try:
-                results.append(eval_num(expression, env))
+                results.append(number_fn(expression, env))
             except _ExpressionError as exc:
                 raise Invalid(f"题型算式无法计算：{exc}") from None
         return tuple(results)
@@ -357,6 +525,7 @@ def build_family(spec: FamilySpec) -> Family:
         rules=(spec.standard_name, *(rule.name for rule in spec.wrong)),
         solve=solve_fn,
         constraint=spec.constraint,
+        approx=spec.approx,
     )
 
 
@@ -365,6 +534,7 @@ SYSTEM_PROMPT = """你是课程错因验证系统的数值题型设计器。根�
 {
   "subject": "学科",
   "name": "题型名称",
+  "approx": false,
   "kp": "",
   "unit": "",
   "fields": ["字段1", "字段2"],
@@ -379,7 +549,7 @@ SYSTEM_PROMPT = """你是课程错因验证系统的数值题型设计器。根�
   "explain": "含 {0}、{1} 的计算说明模板",
   "constraint": "参数约束说明"
 }
-变量只能是 x1 到 x5，数量等于 fields 的长度。只允许使用 + - * / // % **、括号、整数、比较、and/or/not，以及 min、max、abs、floor、ceil；不能使用属性、下标、lambda、import、exec、eval、自定义函数。所有结果必须是有理数，不要使用 sqrt、pi、三角函数或小数近似。
+变量只能是 x1 到 x5，数量等于 fields 的长度。只允许使用 + - * / // % **、括号、整数、比较、and/or/not，以及 min、max、abs、floor、ceil。不能使用属性、下标、lambda、import、exec、eval、自定义函数。approx=false 时只允许有理数运算；如果题型需要 sqrt、sin、cos、tan、log、log10、exp、pi、e 或无理数/小数答案，必须把 approx 设为 true。approx=true 时按小数和近似值计算，允许上述数学函数；模板中的 {0} 等仍表示整数参数。
 default 和 pools 必须是整数列表，pools 每列 2 至 12 个数，全部组合不超过 60000；默认参数必须满足 valid。wrong 必须给 2 至 6 个真实可能发生的错误解法，不能只改名字；每个错误解法至少要在某个合法变式上与标准解法不同，两个错误解法之间也不能在所有合法变式上等价。
 题干、迁移题干和 explain 模板使用 {0}、{1} 等占位符；模板中不要写答案。若提供了示例答案，标准算式在默认参数下必须等于它。若无法提出可执行模型，返回 {"error": "原因"}。"""
 
