@@ -380,9 +380,10 @@ class DataTest(unittest.TestCase):
         )
 
     def test_placeholder_is_not_a_reference_answer(self):
-        topic = webkb.auto_supplement(self.conn, self.kg, "分布式系统", "请描述 CAP 定理。")[0]
-        graph = KnowledgeGraph.load(self.conn)
-        exercise = question_gen.generate_question(self.conn, graph, topic["id"])
+        with patch.object(llm, "status", return_value={"enabled": False}):
+            topic = webkb.auto_supplement(self.conn, self.kg, "分布式系统", "请描述 CAP 定理。")[0]
+            graph = KnowledgeGraph.load(self.conn)
+            exercise = question_gen.generate_question(self.conn, graph, topic["id"])
         self.assertFalse(exercise["answer"])
         self.assertFalse(exercise["stem"])
 
