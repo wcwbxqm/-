@@ -605,3 +605,25 @@ body::before{display:none}
 #signIn .btn{justify-content:center}
 .formula-toggle,.trace-evidence{display:block;font-size:13px;color:var(--txt-2);line-height:1.85;margin:12px 0}
 .trace-evidence summary{cursor:pointer;color:var(--cyan)}
+
+/* 题目详情与掌握度试算 */
+#resultBody .field[hidden]{display:none}
+.pt-reason,.question-cause{margin-top:6px;font-size:12px;line-height:1.65;color:var(--txt-2)}
+.simulation{margin-top:14px;background:var(--bg-soft);border:1px solid var(--line-strong);border-radius:9px;padding:12px 15px}
+.simulation summary{cursor:pointer;font-weight:600;color:#b4d5fa}
+.simulation p{margin:8px 0 12px;color:var(--txt-2);font-size:12px}
+.sim-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) 42px auto;gap:12px;align-items:center}
+.sim-controls select{width:100%;background:var(--card);border:1px solid var(--line-strong);border-radius:6px;padding:7px}
+.sim-controls input{width:100%;margin:0;accent-color:var(--cyan)}
+.sim-controls output{color:#b4d5fa;font-variant-numeric:tabular-nums}
+#simResult{margin-top:12px}
+#simResult[aria-busy]{opacity:.55}
+.sim-path{display:grid;grid-template-columns:84px 1fr;gap:12px;padding:7px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.sim-path span{color:var(--txt-2);font-variant-numeric:tabular-nums}
+.sim-path strong{font-weight:500}
+.sim-path:last-child strong{color:#b4d5fa}
+@media(max-width:600px){
+  .sim-controls{grid-template-columns:minmax(0,1fr) 40px auto;gap:8px}
+  .sim-controls select{grid-column:1/-1}
+  .sim-path{grid-template-columns:72px 1fr;gap:6px}
+}

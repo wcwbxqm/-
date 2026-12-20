@@ -290,10 +290,8 @@ def understand(
         # 新课程或新题型没有候选时自动补充知识点，避免录入环节要求手工填写。
         from . import webkb
 
-        auto_points = webkb.auto_supplement(conn, kg, subject_hint, text)
+        auto_points = webkb.auto_supplement(conn, kg, subject_hint, text, preview=True)
         if auto_points:
-            conn.commit()
-            kg = KnowledgeGraph.load(conn)
             cands = auto_points
             new_subject = False
 
@@ -341,5 +339,5 @@ def understand(
             for c in auto_points
         ]
         result["auto_supplemented"] = True
-        result["explain"].append("未命中现有点，已自动补充知识点：" + "、".join(c["name"] for c in auto_points))
+        result["explain"].append("建议添加知识点：" + "、".join(c["name"] for c in auto_points))
     return result

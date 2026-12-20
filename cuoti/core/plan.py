@@ -14,7 +14,8 @@ import random
 import sqlite3
 from datetime import datetime
 
-from .db import USER_ID, get_preferences, mastery_map, now_str
+from .db import USER_ID, days_between, get_preferences, mastery_map, now_str, retrievability
+from .personal import parameters
 from .kg import KnowledgeGraph
 from .quality import check_answer
 from .question_gen import generate_question
@@ -187,23 +188,47 @@ def build_plan(
     ]
     used.update(t["question_id"] for t in tasks)
     m_map = mastery_map(conn, user_id)
+    scale = None
+
+    def recall(kp_id, item):
+        nonlocal scale
+        if kp_id == item["kp_id"]:
+            return item.get("retrievability", 0.5)
+        row = m_map.get(kp_id) or {}
+        if not row.get("last_review"):
+            return 1.0
+        if scale is None:
+            scale = parameters(conn)["scale"]
+        elapsed = days_between(row["last_review"], now_str())
+        return round(retrievability(elapsed, float(row["stability"]) * scale), 3)
 
     def add(item: dict, source_kp: str, kind: str, reason: str) -> bool:
         if len(tasks) >= max_questions:
             return False
-        q = _pick(
-            _questions_for(conn, kg, source_kp, subject, True), float(item["mastery"]), used, reviewed, focus
-        )
+        rows = _questions_for(conn, kg, source_kp, subject, True)
+        # 候选来自同一个知识点，可能是目标的先修或相邻考点。
+        actual = rows[0]["kp_primary"] if rows else source_kp
+        level = float(m_map.get(actual, {}).get("p_mastery", 0.5))
+        q = _pick(rows, level, used, reviewed, focus)
         if q:
             used.add(q["id"])
-            tasks.append(_task_from(q, kg, m_map, kind, reason, item.get("retrievability", 0.5)))
+            if q["kp_primary"] != source_kp:
+                reason = f"「{kg.name(source_kp)}」暂无可用原题，改练相邻知识点「{kg.name(q['kp_primary'])}」"
+                kind = "关联练习"
+            tasks.append(_task_from(q, kg, m_map, kind, reason, recall(actual, item)))
             return True
         if f"GEN:{source_kp}:{today}" in used | reviewed:
             return False
         if source_kp in used_kp:
             return False
         used_kp.add(source_kp)
-        task = _generated_task(source_kp, item, kg, conn, today)
+        state = {
+            "mastery": m_map.get(source_kp, {}).get("p_mastery", 0.5),
+            "retrievability": recall(source_kp, item),
+        }
+        task = _generated_task(source_kp, state, kg, conn, today)
+        if reason:
+            task["reason"] = reason
         if (
             not task["answer"]
             or task["question_id"] in used | reviewed
@@ -220,7 +245,8 @@ def build_plan(
             break
         if item.get("gated_by"):
             gate = item["gated_by"][0]
-            ok = add(item, gate["id"], "补漏", "")
+            reason = f"「{gate['name']}」掌握度 {gate['mastery']:.0%}，先补这一项，再练「{item['name']}」"
+            ok = add(item, gate["id"], "补漏", reason)
             if not ok:
                 add(
                     item,

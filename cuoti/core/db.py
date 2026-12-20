@@ -306,12 +306,16 @@ def list_questions(
     subject: str | None = None,
     kp: str | None = None,
     offset: int = 0,
+    question_id: str | None = None,
 ) -> list[dict]:
     sql = (
         "SELECT id,subject,stem,answer,kp_primary,kp_tags,error_type,error_cause,difficulty,"
         "question_type,created_at,ocr_engine,ocr_confidence FROM questions"
     )
     where, args = [], []
+    if question_id:
+        where.append("id=?")
+        args.append(question_id)
     if subject:
         where.append("subject=?")
         args.append(subject)

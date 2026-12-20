@@ -219,15 +219,11 @@ def _fallback_topic(subject, text):
     return (subject or "课程")[:24] + "基础"
 
 
-def auto_supplement(conn, kg, subject, text):
-    """在零候选时自动补充知识点；返回可直接用于理解层的候选字典。
-
-    有模型时让模型从题干抽取 1-3 个知识点；模型不可用或输出不合法时
-    用规则生成一个兜底知识点。函数不自行 commit，由调用方决定事务。
-    """
+def _suggest_topics(kg, subject, text):
+    """识别只给出候选。只有题目保存事务能把选中的候选写入图谱。"""
     subject = str(subject or "").strip()
     if not subject:
-        return []
+        raise ValueError("缺少学科")
     existing = [n for n in kg.nodes.values() if n.get("subject") == subject]
     by_name = {n["name"]: n for n in existing}
     nodes = []
@@ -252,11 +248,12 @@ def auto_supplement(conn, kg, subject, text):
                 ),
             )
             outline = quality.Outline.model_validate(data)
-            nodes = list(outline.nodes)
+            nodes = list({n.name: n for n in outline.nodes if len(n.name) >= 2}.values())[:3]
             engine = "llm"
         except (llm.LLMError, ValueError):
             nodes = []
     if not nodes:
+        engine = "offline"
         fallback = _fallback_topic(subject, text)
         nodes = [
             quality.Node(
@@ -268,78 +265,78 @@ def auto_supplement(conn, kg, subject, text):
             )
         ]
 
-    out = []
-    pairs = []
-    created = []
+    return nodes, engine, by_name
+
+
+def _save_nodes(conn, subject, nodes):
+    """只连接本科已存在或本次选中的节点，已有边的权重保持不变。"""
+    ids = {}
     for node in nodes:
-        if len(node.name) < 2 or len(node.name) > 60:
-            continue
-        existing_node = by_name.get(node.name)
-        if existing_node:
-            kid = existing_node["id"]
-        else:
-            kid = insert_node(
-                conn,
-                subject,
-                node.name,
-                node.chapter or "自动补充",
-                node.description,
-                node.aliases,
+        ids[node.name] = insert_node(
+            conn, subject, node.name, node.chapter, node.description, node.aliases
+        )
+    existing = dict(conn.execute("SELECT name,id FROM knowledge_points WHERE subject=?", (subject,)))
+    for node in nodes:
+        dst = ids[node.name]
+        for name in node.prerequisites:
+            src = existing.get(name)
+            if src and src != dst and not _creates_cycle(conn, src, dst):
+                conn.execute("INSERT OR IGNORE INTO kp_edges VALUES(?,?,?)", (src, dst, 0.7))
+    return ids
+
+
+def auto_supplement(conn, kg, subject, text, *, preview=False):
+    """暂存候选或在直接保存题目时建点。事务由调用方管理。"""
+    nodes, engine, existing = _suggest_topics(kg, subject, text)
+    if preview:
+        conn.execute("DELETE FROM proposals WHERE ts < datetime('now','localtime','-1 day')")
+        ids = {}
+        for node in nodes:
+            if node.name in existing:
+                ids[node.name] = existing[node.name]["id"]
+                continue
+            key = "draft_" + secrets.token_hex(16)
+            conn.execute(
+                "INSERT INTO proposals VALUES(?,?,?,?)",
+                (key, subject, node.model_dump_json(), now_str()),
             )
-            created.append(node.name)
-        if kid in {x["id"] for x in out}:
+            ids[node.name] = key
+    else:
+        ids = _save_nodes(conn, subject, nodes)
+    return [
+        {
+            **node.model_dump(),
+            "id": ids[node.name],
+            "subject": subject,
+            "stage": "自定义",
+            "score": 0.82,
+            "parts": {"auto": 1.0},
+            "auto_created": not preview and node.name not in existing,
+            "auto_engine": engine,
+        }
+        for node in nodes
+    ]
+
+
+def resolve_drafts(conn, subject, kp_ids):
+    """在保存题目的事务内兑换临时 ID。保存失败时草稿也会回滚，可重试。"""
+    drafts = {}
+    for key in kp_ids:
+        if not key.startswith("draft_"):
             continue
-        out.append(
-            {
-                "id": kid,
-                "name": node.name,
-                "subject": subject,
-                "stage": "自定义",
-                "chapter": node.chapter or "自动补充",
-                "aliases": node.aliases,
-                "description": node.description,
-                "score": 0.82,
-                "parts": {"auto": 1.0},
-                "auto_created": node.name in created,
-            }
-        )
-        pairs.append((node, out[-1]))
-        by_name[node.name] = {"id": kid, "name": node.name, "subject": subject}
-    # 只连接同科目、已存在或本次生成的知识点，并避免形成环。
-    for node, item in pairs:
-        for prereq in node.prerequisites:
-            src = by_name.get(prereq)
-            if src and src["id"] != item["id"] and not _creates_cycle(conn, src["id"], item["id"]):
-                conn.execute(
-                    "INSERT OR REPLACE INTO kp_edges(src,dst,weight) VALUES(?,?,?)",
-                    (src["id"], item["id"], 0.7),
-                )
-    if not out:
-        fallback = _fallback_topic(subject, text)
-        kid = insert_node(
-            conn,
-            subject,
-            fallback,
-            "自动补充",
-            f"系统在录入「{subject}」题目时自动补充；请在后继复习中核对定义。",
-        )
-        out.append(
-            {
-                "id": kid,
-                "name": fallback,
-                "subject": subject,
-                "stage": "自定义",
-                "chapter": "自动补充",
-                "aliases": [],
-                "description": f"系统在录入「{subject}」题目时自动补充；请在后继复习中核对定义。",
-                "score": 0.82,
-                "parts": {"auto": 1.0},
-                "auto_created": True,
-            }
-        )
-    for item in out:
-        item["auto_engine"] = engine
-    return out
+        row = conn.execute(
+            "SELECT payload FROM proposals WHERE id=? AND subject=? "
+            "AND ts>=datetime('now','localtime','-1 day')",
+            (key, subject),
+        ).fetchone()
+        if not row:
+            raise ValueError("候选知识点已失效，请重新识别")
+        drafts[key] = quality.Node.model_validate_json(row[0])
+    if not drafts:
+        return kp_ids
+    ids = _save_nodes(conn, subject, list(drafts.values()))
+    conn.executemany("DELETE FROM proposals WHERE id=?", [(key,) for key in drafts])
+    return list(dict.fromkeys(ids[drafts[k].name] if k in drafts else k for k in kp_ids))
 
 
 def enrich_subject(conn, kg, subject):
@@ -385,13 +382,16 @@ def enrich_subject(conn, kg, subject):
     key = secrets.token_hex(16)
     with conn:
         conn.execute(
-            "DELETE FROM proposals WHERE subject=? OR ts<datetime('now','localtime','-1 day')", (subject,)
+            "DELETE FROM proposals WHERE (subject=? AND id NOT GLOB 'draft_*') "
+            "OR ts<datetime('now','localtime','-1 day')", (subject,)
         )
         conn.execute("INSERT INTO proposals VALUES(?,?,?,?)", (key, subject, json.dumps(payload), now_str()))
     return {**payload, "proposal_id": key}
 
 
 def confirm(conn, subject, key):
+    if key.startswith("draft_"):
+        raise ValueError("录题候选需随题目保存")
     with conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(

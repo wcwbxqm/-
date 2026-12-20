@@ -65,6 +65,8 @@ def _one(
     question_id: str | None = None,
     save: bool = False,
     mastery_override: dict[str, float] | None = None,
+    *,
+    keep_history: bool = False,
 ) -> dict:
     kp_ids = [k for k in dict.fromkeys(kp_ids) if kg.has(k)]
     if not kp_ids:
@@ -107,7 +109,8 @@ def _one(
         lam = prior["depth_lambda"] if c["depth"] > 0 else 1.0
         depth_factor = lam ** c["depth"]
         self_discount = prior["self_discount"] if c["depth"] == 0 else 1.0
-        errors = 0 if override else _recent_error_count(conn, cid, user_id=user_id)
+        # 离线基准隔离真实复习记录。交互试算只改变一个掌握度，保留历史失误。
+        errors = _recent_error_count(conn, cid, user_id=user_id) if keep_history or not override else 0
         recent = 1.0 + 0.18 * min(errors, 4)
         score = (deficit**0.8) * (c["path_weight"] ** 0.8) * depth_factor * self_discount * recent
         scored.append(
@@ -260,6 +263,47 @@ def infer(
         if kg.node(k)["subject"] == kg.node(ids[0])["subject"]
     ]
     return {**branches[0], "branches": branches}
+
+
+def simulation_options(conn, kg, target):
+    """只允许试算本题主考点与评分范围内的同科先修。"""
+    mastery = mastery_map(conn)
+    parents = kg.ancestor_paths(target, max_depth=4)
+    ordered = sorted(parents, key=lambda k: (parents[k]["depth"], -parents[k]["weight"], k))
+    return [
+        {
+            "id": kid,
+            "name": kg.name(kid),
+            "mastery": mastery.get(kid, {}).get("p_mastery", 0.5),
+        }
+        for kid in [*ordered, target]
+    ]
+
+
+def simulate(conn, kg, question, kp_id, value):
+    """用同一份学习记录比较两条路径。不会保存溯源或触发排期、出题。"""
+    target = question["kp_primary"]
+    options = {o["id"]: o for o in simulation_options(conn, kg, target)}
+    if kp_id not in options or type(value) not in (float, int) or not 0 <= value <= 1:
+        raise ValueError("无效的试算参数")
+
+    def summarize(override):
+        result = _one(
+            conn, kg, [target], question["error_type"], mastery_override=override, keep_history=True
+        )
+        return {
+            "root": result["root_name"],
+            "start": result["start_name"],
+            "path": [step["name"] for step in result["chain"]],
+            "action": result["action"],
+        }
+
+    return {
+        "topic": options[kp_id],
+        "mastery": value,
+        "current": summarize(None),
+        "simulated": summarize({kp_id: value}),
+    }
 
 
 def _render_steps(

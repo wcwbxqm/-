@@ -37,7 +37,7 @@ from .core.plan import get_plan
 from .core.retrieve import HybridIndex
 from .core.scheduler import due_items, grade_review, readiness
 from .core.text import normalize, split_stem
-from .core.trace import apply_error_evidence, infer
+from .core.trace import apply_error_evidence, infer, simulate, simulation_options
 
 _ctx = {}
 
@@ -123,7 +123,7 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
         q["kp_name"] = kg.name(q["kp_primary"])
 
     type_rows = conn.execute(
-        "SELECT error_type, COUNT(*) AS n FROM questions WHERE question_type='错题' GROUP BY error_type ORDER BY n DESC"
+        "SELECT error_type, COUNT(*) AS n FROM questions WHERE source='user' AND question_type='错题' GROUP BY error_type ORDER BY n DESC"
     ).fetchall()
     week_n = int(week["n"] or 0)
     # 平均保留率预测：优先使用已经复习过的知识点，按“上次复习至今 + 未来天数”计算；
@@ -233,8 +233,9 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
 def _recent_traces(conn, kg: KnowledgeGraph, weak: list[dict] | None = None) -> list[dict]:
     rows = list(
         conn.execute(
-            "SELECT question_id,target_kp,root_cause,confidence FROM traces "
-            "WHERE user_id=? ORDER BY id DESC LIMIT 3",
+            "SELECT question_id,target_kp,root_cause,confidence FROM traces t "
+            "JOIN questions q ON q.id=t.question_id "
+            "WHERE t.user_id=? AND q.question_type='错题' ORDER BY t.id DESC LIMIT 3",
             (USER_ID,),
         )
     )
@@ -335,14 +336,18 @@ def build_question_detail(
         q.setdefault("kp_details", []).append(
             {"id": k, "name": node["name"], "subject": node["subject"], "chapter": node["chapter"]}
         )
-    t = infer(conn, kg, tags, error_type=q["error_type"], question_id=qid, save=save_trace)
+    t = infer(
+        conn, kg, tags, error_type=q["error_type"], question_id=qid,
+        save=save_trace and q["question_type"] == "错题",
+    )
     q["trace"] = t
+    q["simulation_options"] = simulation_options(conn, kg, q["kp_primary"])
     q["reviews"] = [
         dict(r)
         for r in conn.execute(
-            "SELECT ts,grade,correct,interval_days FROM reviews WHERE kp_id=? "
+            "SELECT ts,grade,correct,interval_days FROM reviews WHERE user_id=? AND question_id=? "
             "ORDER BY datetime(ts) DESC LIMIT 6",
-            (q["kp_primary"],),
+            (USER_ID, qid),
         )
     ]
     q["similar"] = index.search_questions(conn, q["stem"], 4, tags, q["subject"], exclude=qid)
@@ -529,7 +534,10 @@ class Handler(BaseHTTPRequestHandler):
                 subject = (qs.get("subject") or [None])[0]
                 kp = (qs.get("kp") or [None])[0]
                 query = (qs.get("q") or [""])[0].strip()
-                if query:
+                if re.fullmatch(r"[Qq][0-9]{1,18}", query):
+                    question_id = "Q" + query[1:].zfill(3)
+                    items = list_questions(conn, subject=subject, kp=kp, question_id=question_id)
+                elif query:
                     if len(query) > 500:
                         raise ValueError()
                     scope = [subject] if subject else _subject_names(kg)
@@ -656,6 +664,16 @@ class Handler(BaseHTTPRequestHandler):
                 conn.close()
         if path == "/api/questions":
             return self.create_question(body)
+        if re.fullmatch(r"/api/questions/[A-Za-z0-9_-]+/simulate", path):
+            conn = get_conn()
+            try:
+                q = get_question(conn, path.split("/")[3])
+                if not q:
+                    return self.json({"error": "未找到题目"}, 404)
+                kg, _ = get_ctx(conn)
+                return self.json(simulate(conn, kg, q, body["kp_id"], body["mastery"]))
+            finally:
+                conn.close()
         if path.startswith("/api/questions/") and path.endswith("/trace"):
             qid = path.split("/")[3]
             return self.recompute_trace(qid)
@@ -725,14 +743,11 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 from .core.question_gen import answer_question
 
-                if understanding.get("auto_supplemented"):
-                    invalidate()
-                    kg, index = get_ctx(conn)
                 primary = next((x["id"] for x in understanding["knowledge_points"]), None)
                 understanding["answer"] = (
                     quality.solve(text)
                     or understanding.get("answer")
-                    or (answer_question(conn, kg, primary, text) if primary else "")
+                    or (answer_question(conn, kg, primary, text) if primary and kg.has(primary) else "")
                 )
                 understanding["answer_status"] = quality.check_answer(text, understanding["answer"])
                 capture["steps"].append(
@@ -743,6 +758,7 @@ class Handler(BaseHTTPRequestHandler):
                         f"{(understanding.get('knowledge_points') or [{}])[0].get('name', '未命中')}",
                     }
                 )
+            conn.commit()  # 只保留临时候选，未改变图谱或复习状态。
             return self.json({"capture": capture, "understanding": understanding})
         finally:
             conn.close()
@@ -777,7 +793,6 @@ class Handler(BaseHTTPRequestHandler):
         conn = get_conn()
         try:
             kg, index = get_ctx(conn)
-            qid = _next_qid(conn)
             subject = (body.get("subject") or "").strip()
             custom_kp = (body.get("custom_kp") or "").strip()
             if not 0 < len(subject) <= 40 or len(stem) > 6000 or len(custom_kp) > 64:
@@ -789,9 +804,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(
                     {"ok": True, "duplicate": True, "question": q, "trace": q["trace"], "mastery_updates": {}}
                 )
+            qid = _next_qid(conn)
             kp_ids = list(dict.fromkeys(body.get("kp_ids") or []))
             auto_created = False
-            if any(not kg.has(k) or kg.node(k)["subject"] != subject for k in kp_ids) or len(kp_ids) > 6:
+            if len(kp_ids) > 6 or any(not isinstance(k, str) for k in kp_ids):
+                raise ValueError()
+            if any(k.startswith("draft_") for k in kp_ids):
+                try:
+                    kp_ids = webkb.resolve_drafts(conn, subject, kp_ids)
+                except ValueError:
+                    return self.json({"error": "候选知识点已失效，请重新识别"}, 400)
+                kg = KnowledgeGraph.load(conn)
+                auto_created = True
+            if any(not kg.has(k) or kg.node(k)["subject"] != subject for k in kp_ids):
                 return self.json({"error": "知识点须属于当前科目，最多选择六个"}, 400)
             if custom_kp:
                 kid = webkb.insert_node(conn, subject, custom_kp)
@@ -857,9 +882,9 @@ class Handler(BaseHTTPRequestHandler):
                     body.get("ocr_confidence"),
                     primary,
                     json.dumps(kp_ids, ensure_ascii=False),
-                    body.get("error_type") or "程序性错误",
-                    body.get("error_cause") or "",
-                    float(body.get("difficulty") or 0.5),
+                    (body.get("error_type") or "程序性错误") if qtype == "错题" else "",
+                    (body.get("error_cause") or "") if qtype == "错题" else "",
+                    float(body.get("difficulty", 0.5)),
                     "user",
                     qtype,
                     body.get("engine") or "offline-rule",
@@ -873,11 +898,13 @@ class Handler(BaseHTTPRequestHandler):
                 conn,
                 kg,
                 kp_ids,
-                error_type=body.get("error_type") or "程序性错误",
+                error_type=(body.get("error_type") or "程序性错误") if qtype == "错题" else "",
                 question_id=qid,
-                save=True,
+                save=qtype == "错题",
             )
             updates = apply_error_evidence(conn, kg, t) if qtype == "错题" else {}
+            for kid, change in updates.items():
+                change["name"] = kg.name(kid)
             conn.commit()
             if custom_kp or auto_created:
                 invalidate()

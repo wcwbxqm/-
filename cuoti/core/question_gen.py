@@ -91,7 +91,7 @@ def generate_question(conn, kg, kp_id):
         q = None
     if not q:
         desc = node["description"].strip()
-        if desc and desc != name and not desc.startswith("用户录入"):
+        if desc and desc != name and not desc.startswith(("用户录入", "系统在录入「")):
             q = {"stem": f"请简述「{name}」的含义或基本规律。", "answer": desc}
         else:
             row = conn.execute(

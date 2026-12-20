@@ -48,16 +48,17 @@ def weekly(conn: sqlite3.Connection, kg: KnowledgeGraph, user_id: str = USER_ID)
 
     # 错因分布
     type_rows = conn.execute(
-        "SELECT error_type, COUNT(*) AS n FROM questions WHERE question_type='错题' GROUP BY error_type ORDER BY n DESC"
+        "SELECT error_type, COUNT(*) AS n FROM questions WHERE source='user' AND question_type='错题' GROUP BY error_type ORDER BY n DESC"
     ).fetchall()
+    personal_errors = sum(r["n"] for r in type_rows)
     type_dist = [
-        {"type": r["error_type"], "count": r["n"], "ratio": round(r["n"] / max(total_q, 1), 3)}
+        {"type": r["error_type"], "count": r["n"], "ratio": round(r["n"] / max(personal_errors, 1), 3)}
         for r in type_rows
     ]
 
-    # 知识点错误分布（全部错题）
+    # 知识点错误分布（个人累计错题，排除样题）
     kp_rows = conn.execute(
-        "SELECT kp_primary, COUNT(*) AS n FROM questions WHERE question_type='错题' GROUP BY kp_primary ORDER BY n DESC"
+        "SELECT kp_primary, COUNT(*) AS n FROM questions WHERE source='user' AND question_type='错题' GROUP BY kp_primary ORDER BY n DESC"
     ).fetchall()
 
     m_map = mastery_map(conn, user_id)
@@ -121,6 +122,7 @@ def weekly(conn: sqlite3.Connection, kg: KnowledgeGraph, user_id: str = USER_ID)
         "period": {"start": start[:10], "end": end[:10]},
         "summary": {
             "total_questions": int(total_q),
+            "personal_errors": personal_errors,
             "new_questions": count,
             "reviews_done": reviews_done,
             "accuracy": round(accuracy, 3),
@@ -153,7 +155,7 @@ def weekly(conn: sqlite3.Connection, kg: KnowledgeGraph, user_id: str = USER_ID)
 
 def _dominant_type(conn: sqlite3.Connection, kp_id: str) -> str:
     row = conn.execute(
-        "SELECT error_type, COUNT(*) AS n FROM questions WHERE question_type='错题' AND kp_primary=? "
+        "SELECT error_type, COUNT(*) AS n FROM questions WHERE source='user' AND question_type='错题' AND kp_primary=? "
         "GROUP BY error_type ORDER BY n DESC LIMIT 1",
         (kp_id,),
     ).fetchone()
@@ -184,7 +186,7 @@ def _trend(conn: sqlite3.Connection, user_id: str, days: int = 14) -> list[dict]
 
 def _diagnose(weak: list[dict], types: list[dict], traces: list[dict], accuracy: float) -> str:
     if not weak:
-        return "本周暂无足够错题数据，建议先采集 3 道以上典型错题。"
+        return "尚未录入个人错题。保存错题后可查看错因分布和相应的复习建议。"
     top = weak[0]
     parts = [
         f"本周最需要处理的是「{top['name']}」（掌握度 {top['mastery']:.0%}，累计 {top['error_count']} 道错题）。"
@@ -216,12 +218,13 @@ def to_markdown(report: dict) -> str:
         "",
         "| 指标 | 数值 |",
         "| --- | --- |",
-        f"| 错题总数 | {s['total_questions']} |",
+        (f"| 个人累计错题 | {s['personal_errors']} |" if "personal_errors" in s
+         else f"| 错题总数（含样题） | {s['total_questions']} |"),
         f"| 本周新增错题 | {s['new_questions']} |",
         f"| 完成复习 | {s['reviews_done']} 次 |",
-        f"| 自评通过率 | {s['accuracy']:.0%} |",
-        f"| 平均掌握度 | {s['mastery_avg']:.0%} |",
-        f"| 薄弱知识点 | {s['weak_count']} 个 |",
+        f"| 自评通过率 | {s['accuracy']:.0%} |" if s["reviews_done"] else "| 自评通过率 | 暂无自评记录 |",
+        f"| 全图平均掌握度 | {s['mastery_avg']:.0%} |",
+        f"| 全图薄弱知识点 | {s['weak_count']} 个 |",
         f"| 建议用时 | {s['planned_minutes']} 分钟 |",
         "",
         "## 二、诊断结论",
@@ -242,7 +245,7 @@ def to_markdown(report: dict) -> str:
         lines.append(f"### {t['target_name']}（排序权重 {t['confidence']:.0%}）")
         lines.append("")
         lines.append(f"- 溯源链：{chain}")
-        lines.append(f"- 根因：**{t['root_name']}**（掌握度 {t['mastery']:.0%}）")
+        lines.append(f"- 优先复查：**{t['root_name']}**（掌握度 {t['mastery']:.0%}）")
         lines.append(f"- 行动建议：{t['action']}")
         lines.append("")
     lines += ["## 五、错因分布", "", "| 错因类型 | 数量 | 占比 |", "| --- | --- | --- |"]

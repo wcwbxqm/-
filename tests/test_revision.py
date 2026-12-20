@@ -379,6 +379,100 @@ class DataTest(unittest.TestCase):
             )
         )
 
+    def test_placeholder_is_not_a_reference_answer(self):
+        topic = webkb.auto_supplement(self.conn, self.kg, "分布式系统", "请描述 CAP 定理。")[0]
+        graph = KnowledgeGraph.load(self.conn)
+        exercise = question_gen.generate_question(self.conn, graph, topic["id"])
+        self.assertFalse(exercise["answer"])
+        self.assertFalse(exercise["stem"])
+
+    def test_drafts_save_only_selected_nodes(self):
+        topic = "分布式测试"
+        nodes = [
+            dict(name="因果关系", chapter="基础", description="事件的先后关系"),
+            dict(name="向量时钟", chapter="基础", description="描述事件的因果关系", prerequisites=["因果关系"]),
+            dict(name="复制协议", chapter="进阶", description="多副本一致性"),
+        ]
+        with patch.object(llm, "status", return_value={"enabled": True}), patch.object(
+            llm, "chat_json", return_value={"nodes": nodes}
+        ):
+            candidates = webkb.auto_supplement(self.conn, self.kg, topic, "时钟", preview=True)
+        self.conn.commit()
+        ids = [c["id"] for c in candidates]
+        self.assertEqual(len(ids), 3)
+        self.assertTrue(all(key.startswith("draft_") for key in ids))
+        self.assertEqual(KnowledgeGraph.load(self.conn).stats(), self.kg.stats())
+        with self.assertRaises(ValueError):
+            webkb.confirm(self.conn, topic, ids[0])
+        with self.conn:
+            saved = webkb.resolve_drafts(self.conn, topic, ids[:2])
+        graph = KnowledgeGraph.load(self.conn)
+        self.assertEqual(graph.direct_prereqs(saved[1]), [(saved[0], 0.7)])
+        self.assertTrue(graph.is_dag())
+        self.assertEqual({k for k in graph.nodes if k not in self.kg.nodes}, set(saved))
+        self.assertEqual(graph.name(saved[0]), "因果关系")
+        with self.assertRaises(ValueError):
+            webkb.resolve_drafts(self.conn, topic, ids[:1])
+        self.conn.execute("UPDATE proposals SET ts='2000-01-01 00:00:00'")
+        with self.assertRaises(ValueError):
+            webkb.resolve_drafts(self.conn, topic, ids[2:])
+
+    def test_simulation_never_writes_and_keeps_history(self):
+        q = db.get_question(self.conn, "Q139")
+        self.conn.execute(
+            "INSERT INTO reviews(user_id,kp_id,ts,correct) VALUES(?,?,?,0)",
+            (db.USER_ID, "cs_ds_array", db.now_str()),
+        )
+        before = self.conn.total_changes
+        low = trace.simulate(self.conn, self.kg, q, "cs_ds_complexity", 0.55)
+        high = trace.simulate(self.conn, self.kg, q, "cs_ds_complexity", 0.85)
+        same = trace.simulate(self.conn, self.kg, q, "cs_ds_complexity", 0.72)
+        self.assertEqual(low["simulated"]["path"], ["复杂度分析", "顺序表与数组"])
+        self.assertEqual(high["simulated"]["path"], ["顺序表与数组"])
+        self.assertEqual(same["current"], same["simulated"])
+        self.assertEqual(same["current"]["root"], "顺序表与数组")
+        self.assertEqual(self.conn.total_changes, before)
+
+    def test_personal_report_excludes_samples(self):
+        from cuoti.core import report
+
+        blank = report.weekly(self.conn, self.kg)
+        self.assertEqual(blank["summary"]["personal_errors"], 0)
+        self.assertEqual(blank["type_distribution"], [])
+        self.assertEqual(blank["weak_points"], [])
+        self.conn.execute("UPDATE questions SET source='user' WHERE id='Q139'")
+        self.conn.execute("UPDATE questions SET source='user',question_type='例题' WHERE id='Q140'")
+        result = report.weekly(self.conn, self.kg)
+        self.assertEqual(result["summary"]["personal_errors"], 1)
+        self.assertEqual(result["type_distribution"], [dict(type="概念性错误", count=1, ratio=1.0)])
+        self.assertEqual([k["id"] for k in result["weak_points"]], ["cs_ds_array"])
+        self.assertIn("个人累计错题 | 1 |", report.to_markdown(result))
+
+    def test_question_review_history_is_specific(self):
+        grade_review(self.conn, self.kg, "cs_ds_array", 3, "Q139")
+        for qid, count in [("Q139", 1), ("Q041", 0)]:
+            q = app.build_question_detail(self.conn, self.kg, self.idx, qid)
+            self.assertEqual(len(q["reviews"]), count)
+
+    def test_gate_uses_prerequisite_difficulty(self):
+        from cuoti.core.plan import build_plan
+
+        self.conn.execute("UPDATE mastery SET p_mastery=0.30 WHERE kp_id='cs_ds_complexity'")
+        self.conn.execute("UPDATE mastery SET p_mastery=0.85 WHERE kp_id='cs_ds_array'")
+        item = dict(
+            kp_id="cs_ds_array", name="顺序表与数组", mastery=0.85,
+            gated_by=[dict(id="cs_ds_complexity", name="复杂度分析", mastery=0.3)],
+        )
+        with patch("cuoti.core.plan.due_items", return_value={"items": [item]}):
+            result = build_plan(self.conn, self.kg, subject="数据结构", max_questions=1)
+        first = result["tasks"][0]
+        self.assertEqual(first["kp_id"], "cs_ds_complexity")
+        self.assertEqual(first["mastery"], 0.3)
+        self.assertAlmostEqual(first["difficulty"], 0.45)
+        self.assertEqual(first["retrievability"], 1.0)
+        self.assertIn("30%", first["reason"])
+        self.assertIn("顺序表与数组", first["reason"])
+
 
 class HttpTest(unittest.TestCase):
     @classmethod
@@ -503,6 +597,56 @@ class HttpTest(unittest.TestCase):
         self.call("/api/report/weekly")
         self.call("/api/report/weekly")
         self.assertEqual(len(self.call("/api/report/history")["reports"]), 1)
+
+
+    def test_capture_draft_is_atomic_and_scoped(self):
+        subject = "代数研讨"
+        stem = "计算 1+1"
+        u = self.call("/api/capture", dict(subject=subject, text=stem))["understanding"]
+        key = u["knowledge_points"][0]["id"]
+        self.assertTrue(key.startswith("draft_"))
+        self.assertNotIn(subject, self.call("/api/state")["subjects"])
+        body = dict(subject=subject, stem=stem, answer="2", kp_ids=[key], question_type="例题")
+        self.call("/api/questions", body, token=self.second, status=400)
+        self.call("/api/questions", {**body, "subject": "数学"}, status=400)
+        self.call("/api/questions", {**body, "answer": "4"}, status=400)
+        self.assertNotIn(subject, self.call("/api/state")["subjects"])
+        saved = self.call("/api/questions", body)
+        self.assertEqual(saved["mastery_updates"], {})
+        self.assertEqual(saved["question"]["question_type"], "例题")
+        self.assertFalse(saved["question"]["error_type"])
+        self.assertFalse(saved["question"]["kp_primary"].startswith("draft_"))
+        self.assertIn(subject, self.call("/api/state")["subjects"])
+        self.assertTrue(self.call("/api/questions", body)["duplicate"])
+
+    def test_search_question_number(self):
+        def search(**params):
+            return self.call("/api/questions?" + urlencode(params))["items"]
+
+        rows = search(q=" q139 ", subject="数据结构", kp="cs_ds_array")
+        self.assertEqual([q["id"] for q in rows], ["Q139"])
+        self.assertEqual(rows[0]["kp_name"], "顺序表与数组")
+        self.assertEqual(search(q="Q139", subject="物理"), [])
+        self.assertEqual(search(q="Q139", kp="cs_ds_stack"), [])
+        self.assertEqual(search(q="Q1")[0]["id"], "Q001")
+        self.assertEqual(search(q="Q999999"), [])
+        self.assertTrue(search(q="顺序表"))
+
+    def test_simulation_endpoint(self):
+        path = "/api/questions/Q139/simulate"
+        body = dict(kp_id="cs_ds_complexity", mastery=0.85)
+        self.call(path, body, token="", status=401)
+        self.call("/api/questions/Q999999/simulate", body, status=404)
+        self.call(path, {**body, "kp_id": "shu_erci"}, status=400)
+        self.call(path, {**body, "kp_id": "cs_ds_stack"}, status=400)
+        for value in (-1, 1.1, True, "0.6", None):
+            self.call(path, {**body, "mastery": value}, status=400)
+        before = self.call("/api/questions/Q139")
+        out = self.call(path, body)
+        self.assertEqual(out["simulated"]["path"], ["顺序表与数组"])
+        after = self.call("/api/questions/Q139")
+        self.assertEqual(before["simulation_options"], after["simulation_options"])
+        self.assertEqual(before["trace"]["chain"], after["trace"]["chain"])
 
 
 if __name__ == "__main__":
