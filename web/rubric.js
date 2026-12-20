@@ -20,8 +20,16 @@ function rbHistory(history) {
     <summary>${esc(RB_STAGE[item.stage] || item.stage)} · ${esc(rbVerdict(item.judgment))}</summary>
     <p>${esc(item.question)}</p>
     <blockquote>${esc(item.answer)}</blockquote>
+    ${rbCriteria(item.judgment)}
     <p class="rb-reason">模型理由：${esc(item.judgment.reason)}</p>
   </details>`).join('');
+}
+
+function rbCriteria(j) {
+  if (!j.criteria || !j.criteria.length) return '';
+  const label = {met: '满足', partial: '部分满足', missing: '缺少', unclear: '无法判断'};
+  return `<ul class="rb-criteria">${j.criteria.map(c => `<li><span class="pill ${c.status === 'met' ? 'green' : c.status === 'missing' ? 'amber' : 'cyan'}">${esc(label[c.status] || c.status)}</span>
+    <span>${esc(c.criterion)}</span>${c.evidence ? `<small>${esc(c.evidence)}</small>` : ''}</li>`).join('')}</ul>`;
 }
 
 function rbRecord(r) {
