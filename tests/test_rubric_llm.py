@@ -88,6 +88,20 @@ class RubricFlowTest(unittest.TestCase):
         self.assertEqual(judgment["verdict"], "unclear")
         self.assertEqual(judgment["misconception"], "")
 
+    def test_disable_hides_and_rejects_new_run(self):
+        with (
+            patch.object(rubric_llm.llm, "status", return_value={"enabled": True}),
+            patch.object(rubric_llm.llm, "chat_json", return_value=SPEC),
+        ):
+            spec = rubric_llm.propose(self.conn, {"subject": "操作系统", "topic": "进程与线程"})["spec"]
+        saved = rubric_llm.confirm(self.conn, {"spec": spec})
+        self.conn.commit()
+        rubric_llm.set_enabled(self.conn, saved["id"], False)
+        self.conn.commit()
+        self.assertFalse(any(t["id"] == saved["id"] for t in rubric_llm.catalog(self.conn)["topics"]))
+        with self.assertRaises(Invalid):
+            rubric_llm.start(self.conn, {"topic": saved["id"], "answer": "线程有独立地址空间。"})
+
     def test_requires_model(self):
         with (
             patch.object(rubric_llm.llm, "status", return_value={"enabled": True}),

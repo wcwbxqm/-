@@ -45,6 +45,7 @@ class Family:
     constraint: str
     approx: bool = False
     tolerance: float = 1e-4
+    enabled: bool = True
 
     def check(self, x):
         if (

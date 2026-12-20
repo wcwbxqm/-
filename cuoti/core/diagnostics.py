@@ -79,6 +79,7 @@ def catalog(conn):
             "custom": not k in FAMILIES,
         }
         for k, f in families.items()
+        if f.enabled
     ]
     past = conn.execute(
         "SELECT id,qid,phase,topic,due,updated FROM diagnostic_runs WHERE phase IN ('done','ended') "
@@ -251,6 +252,8 @@ def start(conn, body):
     if topic not in families:
         raise Invalid("请选择支持的题型。")
     f = families[topic]
+    if not f.enabled:
+        raise Invalid("该动态题型已停用，请选择题型列表中的其他题型。")
     x = f.check(body.get("params"))
     if qid is not None:
         if not isinstance(qid, str):

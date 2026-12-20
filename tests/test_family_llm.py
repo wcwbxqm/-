@@ -157,6 +157,18 @@ class FamilyLifecycleTest(unittest.TestCase):
         self.assertEqual(match["params"], [4, 20])
         self.assertEqual(match["name"], "平均数")
 
+    def test_disable_hides_family_and_rejects_start(self):
+        from cuoti.core import diagnostics as dx
+
+        saved = family_llm.confirm(self.conn, {"spec": SPEC})
+        self.conn.commit()
+        family_llm.set_enabled(self.conn, saved["id"], False)
+        self.conn.commit()
+        self.assertFalse(family_llm.accepted_families(self.conn)[saved["id"]].enabled)
+        self.assertFalse(any(t["id"] == saved["id"] for t in dx.catalog(self.conn)["topics"]))
+        with self.assertRaises(Invalid):
+            dx.start(self.conn, {"topic": saved["id"], "params": SPEC["default"], "answer": "5"})
+
     def test_duplicate_name_rejected(self):
         first = family_llm.confirm(self.conn, {"spec": SPEC})
         self.conn.commit()

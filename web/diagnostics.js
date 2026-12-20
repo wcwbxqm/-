@@ -88,6 +88,7 @@ function dxStart(root, data, source) {
       <div class="dx-head"><h3>${source ? esc(source.qid)+' · 验证其中一问' : '选择题型'}</h3>
         <div class="dx-actions">
           <button type="button" id="dxExtend" class="btn ghost sm">用模型扩展题型</button>
+          ${source ? '' : '<button type="button" id="dxManage" class="btn ghost sm">管理扩展</button>'}
           ${source ? '<a href="#/diagnostics">自定义练习</a>' : `<span>${subjects} 门课 · ${data.topics.length} 种题型</span>`}
         </div></div>
       ${source ? '' : `<div class="dx-topics">${data.topics.map(t=>`<button type="button" data-topic="${esc(t.id)}">
@@ -128,7 +129,38 @@ function dxStart(root, data, source) {
   }
   $$('[data-topic]',root).forEach(b=>b.onclick=()=>setup(data.topics.find(t=>t.id===b.dataset.topic)));
   $('#dxExtend',root).onclick = () => dxOpenExtend(root, data);
+  if ($('#dxManage',root)) $('#dxManage',root).onclick = () => dxOpenManage(root);
   setup(topic);
+}
+
+async function dxOpenManage(root) {
+  const data = await api('/api/diagnostics/families');
+  openModal(`${modalHead('管理扩展数值题型','停用后不再出现在题型列表；已有验证记录仍可查看。')}
+    <div class="modal-body dx-manage">
+      ${data.families.length ? data.families.map(f => `<div class="dx-manage-row">
+        <div><b>${esc(f.name)}</b><small>${esc(f.subject)} · ${esc(f.updated || f.created || '')}</small></div>
+        <button type="button" class="btn ${f.enabled ? 'ghost' : 'primary'} sm" data-family="${esc(f.id)}" data-enabled="${f.enabled ? '1' : '0'}">${f.enabled ? '停用' : '启用'}</button>
+      </div>`).join('') : '<p class="dx-sub">还没有模型扩展题型。</p>'}
+      <div class="dx-actions"><button type="button" class="btn ghost modal-close">关闭</button></div>
+      <p class="dx-error" role="alert"></p>
+    </div>`);
+  $$('[data-family]', $('#modalRoot')).forEach(button => {
+    button.onclick = async () => {
+      if (button.disabled) return;
+      button.disabled = true;
+      try {
+        await api('/api/diagnostics/families/enabled', {method: 'POST', body: {
+          id: button.dataset.family, enabled: button.dataset.enabled !== '1',
+        }});
+        closeModal();
+        toast(button.dataset.enabled === '1' ? '题型已停用' : '题型已启用');
+        if (root.isConnected) dxStart(root, await api('/api/diagnostics'));
+      } catch (err) {
+        $('.dx-error', $('#modalRoot')).textContent = err.message;
+        button.disabled = false;
+      }
+    };
+  });
 }
 
 function dxOpenExtend(root, data) {

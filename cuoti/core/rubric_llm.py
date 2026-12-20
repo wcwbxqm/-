@@ -153,9 +153,10 @@ def confirm(conn, body: dict) -> dict:
     ).fetchone():
         raise Invalid("已有同名文本题型，请修改名称。")
     ident = "rubric_" + secrets.token_hex(12)
+    now = now_str()
     conn.execute(
-        "INSERT INTO llm_rubrics(id, subject, name, spec, created) VALUES(?,?,?,?,?)",
-        (ident, spec.subject, spec.name, spec.model_dump_json(), now_str()),
+        "INSERT INTO llm_rubrics(id, subject, name, spec, created, updated, enabled) VALUES(?,?,?,?,?,?,1)",
+        (ident, spec.subject, spec.name, spec.model_dump_json(), now, now),
     )
     return {"id": ident, "name": spec.name, "subject": spec.subject}
 
@@ -207,9 +208,11 @@ def _summary(row, spec: RubricSpec) -> dict:
     }
 
 
-def catalog(conn) -> dict:
+def catalog(conn, include_disabled: bool = False) -> dict:
     topics = []
-    for row in conn.execute("SELECT id, spec FROM llm_rubrics ORDER BY created, id"):
+    for row in conn.execute("SELECT id, spec, enabled FROM llm_rubrics ORDER BY created, id"):
+        if not include_disabled and not row["enabled"]:
+            continue
         try:
             spec = RubricSpec.model_validate_json(row["spec"])
             _validate(spec)
@@ -221,6 +224,7 @@ def catalog(conn) -> dict:
                 "subject": spec.subject,
                 "name": spec.name,
                 "question": spec.question,
+                "enabled": bool(row["enabled"]),
             }
         )
     runs = []
@@ -233,6 +237,25 @@ def catalog(conn) -> dict:
             continue
         runs.append(_summary(row, spec))
     return {"topics": topics, "runs": runs, "note": NOTE}
+
+
+def list_rubrics(conn) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id, subject, name, enabled, created, updated FROM llm_rubrics ORDER BY created DESC, id"
+    )
+    return [dict(row) for row in rows]
+
+
+def set_enabled(conn, ident: str, enabled: bool) -> dict:
+    if not isinstance(enabled, bool):
+        raise Invalid("启用状态必须是布尔值。")
+    if not conn.execute("SELECT 1 FROM llm_rubrics WHERE id=?", (ident,)).fetchone():
+        raise LookupError()
+    conn.execute(
+        "UPDATE llm_rubrics SET enabled=?, updated=? WHERE id=?",
+        (int(enabled), now_str(), ident),
+    )
+    return {"id": ident, "enabled": enabled}
 
 
 def _load(conn, uid: str):
@@ -270,6 +293,8 @@ def start(conn, body: dict) -> dict:
     if len(answer) < 2:
         raise Invalid("请填写文字答案。")
     spec = _spec(conn, topic)
+    if not conn.execute("SELECT enabled FROM llm_rubrics WHERE id=?", (topic,)).fetchone()[0]:
+        raise Invalid("该文本题型已停用，请选择题型列表中的其他题型。")
     judgment = _judge(spec, spec.question, answer)
     now = now_str()
     uid = secrets.token_hex(16)

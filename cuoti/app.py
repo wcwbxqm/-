@@ -514,12 +514,16 @@ class Handler(BaseHTTPRequestHandler):
             ):
                 return self.json({"error": "科目不存在"}, 400)
             if path == "/api/rubrics":
-                return self.json(rubric_llm.catalog(conn))
+                return self.json(rubric_llm.catalog(conn, include_disabled=(qs.get("all") or [""])[0] == "1"))
+            if path == "/api/rubrics/management":
+                return self.json({"rubrics": rubric_llm.list_rubrics(conn)})
             if re.fullmatch(r"/api/rubrics/[0-9a-f]{32}", path):
                 try:
                     return self.json(rubric_llm.detail(conn, path.rsplit("/", 1)[1]))
                 except LookupError:
                     return self.json({"error": "找不到这次文本评分。"}, 404)
+            if path == "/api/diagnostics/families":
+                return self.json({"families": family_llm.list_families(conn)})
             if path == "/api/diagnostics":
                 return self.json(diagnostics.catalog(conn))
             if re.fullmatch(r"/api/diagnostics/[0-9a-f]{32}", path):
@@ -710,6 +714,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"error": "找不到这次文本评分。"}, 404)
             except llm.LLMError as exc:
                 return self.json({"error": f"模型调用失败：{exc}"}, 400)
+            finally:
+                conn.close()
+        if path in ("/api/diagnostics/families/enabled", "/api/rubrics/enabled"):
+            conn = get_conn()
+            ident = str(body.get("id") or "").strip()
+            try:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    if path.startswith("/api/rubrics"):
+                        result = rubric_llm.set_enabled(conn, ident, body.get("enabled"))
+                    else:
+                        result = family_llm.set_enabled(conn, ident, body.get("enabled"))
+                return self.json(result)
+            except Invalid as exc:
+                return self.json({"error": str(exc)}, 400)
+            except LookupError:
+                return self.json({"error": "找不到要管理的扩展题型。"}, 404)
             finally:
                 conn.close()
         if path == "/api/diagnostics/match":

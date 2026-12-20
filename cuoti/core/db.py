@@ -32,9 +32,11 @@ CREATE INDEX IF NOT EXISTS idx_diagnostic_due ON diagnostic_runs(phase,due);
 CREATE TABLE IF NOT EXISTS diagnostic_observations(
   kp_id TEXT, day TEXT, run_id TEXT, correct INTEGER, PRIMARY KEY(kp_id,day));
 CREATE TABLE IF NOT EXISTS llm_families(
-  id TEXT PRIMARY KEY, subject TEXT NOT NULL, name TEXT NOT NULL, spec TEXT NOT NULL, created TEXT NOT NULL);
+  id TEXT PRIMARY KEY, subject TEXT NOT NULL, name TEXT NOT NULL, spec TEXT NOT NULL,
+  created TEXT NOT NULL, updated TEXT, enabled INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS llm_rubrics(
-  id TEXT PRIMARY KEY, subject TEXT NOT NULL, name TEXT NOT NULL, spec TEXT NOT NULL, created TEXT NOT NULL);
+  id TEXT PRIMARY KEY, subject TEXT NOT NULL, name TEXT NOT NULL, spec TEXT NOT NULL,
+  created TEXT NOT NULL, updated TEXT, enabled INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS rubric_runs(
   id TEXT PRIMARY KEY, topic TEXT NOT NULL, phase TEXT NOT NULL, created TEXT NOT NULL,
   updated TEXT NOT NULL, payload TEXT NOT NULL);
@@ -148,6 +150,13 @@ def init_db(db_path: Path | str | None = None, reset: bool = False) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
     if "question_type" not in cols:
         conn.execute("ALTER TABLE questions ADD COLUMN question_type TEXT DEFAULT '错题'")
+    for table in ("llm_families", "llm_rubrics"):
+        fields = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if "updated" not in fields:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN updated TEXT")
+        if "enabled" not in fields:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
+        conn.execute(f"UPDATE {table} SET updated=created WHERE updated IS NULL")
     conn.commit()
     _seed(conn)
     _split_408_courses(conn)

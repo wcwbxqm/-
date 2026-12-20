@@ -46,6 +46,7 @@ function rbHome(root, data) {
       <div class="rb-head"><h3>文本与证明题</h3>
         <div class="rb-actions">
           <button type="button" id="rbExtend" class="btn ghost sm">用模型扩展文本题型</button>
+          <button type="button" id="rbManage" class="btn ghost sm">管理扩展</button>
         </div></div>
       <p class="rb-note">${esc(data.note)}</p>
       ${data.topics.length ? `<div class="rb-topics">${data.topics.map(t => `<button type="button" data-rb-topic="${esc(t.id)}">
@@ -61,10 +62,9 @@ function rbHome(root, data) {
       <p>评分不会更新知识点掌握度，也不能代替教师复核。</p>
     </aside>
   </div>`;
-  if (!topic) {
-    $('#rbExtend', root).onclick = () => rbOpenExtend(root, data);
-    return;
-  }
+  $('#rbExtend', root).onclick = () => rbOpenExtend(root, data);
+  $('#rbManage', root).onclick = () => rbOpenManage(root);
+  if (!topic) return;
   const setup = t => {
     $$('[data-rb-topic]', root).forEach(b => b.setAttribute('aria-pressed', String(b.dataset.rbTopic === t.id)));
     const slot = $('#rbSetup', root);
@@ -99,6 +99,36 @@ function rbHome(root, data) {
   $$('[data-rb-topic]', root).forEach(b => b.onclick = () => setup(data.topics.find(t => t.id === b.dataset.rbTopic)));
   $('#rbExtend', root).onclick = () => rbOpenExtend(root, data);
   setup(topic);
+}
+
+async function rbOpenManage(root) {
+  const data = await api('/api/rubrics/management');
+  openModal(`${modalHead('管理扩展文本题型','停用后不再出现在题型列表；已有评分记录仍可查看。')}
+    <div class="modal-body rb-manage">
+      ${data.rubrics.length ? data.rubrics.map(r => `<div class="rb-manage-row">
+        <div><b>${esc(r.name)}</b><small>${esc(r.subject)} · ${esc(r.updated || r.created || '')}</small></div>
+        <button type="button" class="btn ${r.enabled ? 'ghost' : 'primary'} sm" data-rubric="${esc(r.id)}" data-enabled="${r.enabled ? '1' : '0'}">${r.enabled ? '停用' : '启用'}</button>
+      </div>`).join('') : '<p class="rb-note">还没有模型扩展文本题型。</p>'}
+      <div class="rb-actions"><button type="button" class="btn ghost modal-close">关闭</button></div>
+      <p class="rb-error" role="alert"></p>
+    </div>`);
+  $$('[data-rubric]', $('#modalRoot')).forEach(button => {
+    button.onclick = async () => {
+      if (button.disabled) return;
+      button.disabled = true;
+      try {
+        await api('/api/rubrics/enabled', {method: 'POST', body: {
+          id: button.dataset.rubric, enabled: button.dataset.enabled !== '1',
+        }});
+        closeModal();
+        toast(button.dataset.enabled === '1' ? '文本题型已停用' : '文本题型已启用');
+        if (root.isConnected) rbHome(root, await api('/api/rubrics'));
+      } catch (err) {
+        $('.rb-error', $('#modalRoot')).textContent = err.message;
+        button.disabled = false;
+      }
+    };
+  });
 }
 
 function rbOpenExtend(root, data) {

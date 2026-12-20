@@ -490,7 +490,7 @@ def validate_family(spec: FamilySpec, reference_answer: str = "") -> ValidationR
     )
 
 
-def build_family(spec: FamilySpec) -> Family:
+def build_family(spec: FamilySpec, enabled: bool = True) -> Family:
     number_fn = eval_num_approx if spec.approx else eval_num
     bool_fn = eval_bool_approx if spec.approx else eval_bool
 
@@ -526,6 +526,7 @@ def build_family(spec: FamilySpec) -> Family:
         solve=solve_fn,
         constraint=spec.constraint,
         approx=spec.approx,
+        enabled=enabled,
     )
 
 
@@ -631,9 +632,10 @@ def confirm(conn, body: dict) -> dict:
         raise Invalid("已有同名题型，请修改名称。")
     ident = "llm_" + secrets.token_hex(12)
     build_family(spec)  # 再构造一次，确保数据库中的定义可以执行
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     conn.execute(
-        "INSERT INTO llm_families(id, subject, name, spec, created) VALUES(?,?,?,?,?)",
-        (ident, spec.subject, spec.name, spec.model_dump_json(), datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+        "INSERT INTO llm_families(id, subject, name, spec, created, updated, enabled) VALUES(?,?,?,?,?,?,1)",
+        (ident, spec.subject, spec.name, spec.model_dump_json(), now, now),
     )
     return {"id": ident, "name": spec.name, "subject": spec.subject}
 
@@ -643,9 +645,9 @@ MATCH_SYSTEM = """你是课程错因验证系统的题型匹配器。从给定�
 
 def match_question(conn, q: dict) -> dict:
     """为一道题从已确认的动态题型中提出匹配和参数；本地再检查参数约束。"""
-    families = accepted_families(conn)
+    families = {key: family for key, family in accepted_families(conn).items() if family.enabled}
     if not families:
-        raise Invalid("当前还没有已确认的动态题型。")
+        raise Invalid("当前还没有已启用、已确认的动态题型。")
     subject = str(q.get("subject") or "").strip()
     candidates = {
         key: family for key, family in families.items()
@@ -699,12 +701,31 @@ def match_question(conn, q: dict) -> dict:
 
 def accepted_families(conn) -> dict[str, Family]:
     families: dict[str, Family] = {}
-    for row in conn.execute("SELECT id, spec FROM llm_families ORDER BY created, id"):
+    for row in conn.execute("SELECT id, spec, enabled FROM llm_families ORDER BY created, id"):
         try:
             spec = FamilySpec.model_validate_json(row["spec"])
             validate_family(spec)
-            families[row["id"]] = build_family(spec)
+            families[row["id"]] = build_family(spec, enabled=bool(row["enabled"]))
         except (ValidationError, Invalid, _ExpressionError, TypeError, ValueError):
             # 已存草案损坏或不兼容时不阻塞内置题型。
             continue
     return families
+
+
+def list_families(conn) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id, subject, name, enabled, created, updated FROM llm_families ORDER BY created DESC, id"
+    )
+    return [dict(row) for row in rows]
+
+
+def set_enabled(conn, ident: str, enabled: bool) -> dict:
+    if not isinstance(enabled, bool):
+        raise Invalid("启用状态必须是布尔值。")
+    if not conn.execute("SELECT 1 FROM llm_families WHERE id=?", (ident,)).fetchone():
+        raise LookupError()
+    conn.execute(
+        "UPDATE llm_families SET enabled=?, updated=? WHERE id=?",
+        (int(enabled), datetime.now().strftime("%Y-%m-%d %H:%M:%S"), ident),
+    )
+    return {"id": ident, "enabled": enabled}
