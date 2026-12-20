@@ -21,6 +21,7 @@ const CHART_COLORS = ['#8fb4d9', '#9b91b8', '#b99b6b', '#7f9f8a', '#b07f7f', '#7
 const PAGES = {
   dashboard: { title: '概览', sub: '', render: renderDashboard },
   capture: { title: '题目录入', sub: '', render: renderCapture },
+  diagnostics: { title: '错因验证', sub: '', render: renderDiagnostics },
   questions: { title: '题库', sub: '', render: renderQuestions },
   graph: { title: '溯源图谱', sub: '', render: renderGraph },
   review: { title: '复习计划', sub: '', render: renderReview },
@@ -346,7 +347,7 @@ function setNav(page) {
 
 async function route() {
   const hash = location.hash.replace(/^#\//, '');
-  const page = PAGES[hash] ? hash : 'dashboard';
+  const page = hash.startsWith('diagnostics/') ? 'diagnostics' : (PAGES[hash] ? hash : 'dashboard');
   App.page = page;
   setNav(page);
   const view = $('#view');
@@ -405,6 +406,7 @@ async function renderDashboard(view) {
 
   const traces = s.recent_traces || [];
   view.innerHTML = `
+    ${diagnosticBanner(s.diagnostics, true)}
     <section class="hero">
       <div>
         <span class="pill cyan">今日学习计划 · ${esc(s.today)}</span>
@@ -861,7 +863,8 @@ function showSaved(res) {
       <div class="divider"></div>
       ${q.question_type === '错题' ? traceChainHtml(t) : `<p>${esc(q.question_type)}已归入「${esc(q.kp_names.join('、'))}」。</p>`}
       <div class="row wrap" style="margin-top:16px">
-        <a class="btn primary" href="#/questions" data-nav="close">查看题库</a>
+        ${diagnosticLink(q)}
+        <a class="btn ghost" href="#/questions" data-nav="close">查看题库</a>
         <button class="btn ghost" data-nav="capture">再录一题</button>
         ${graphLink(q, '打开图谱')}
       </div>
@@ -904,6 +907,7 @@ async function renderQuestions(view) {
       <article class="q-card" data-id="${esc(q.id)}">
         <div class="q-top">
           <span class="q-id">${esc(q.id)}</span>
+          ${q.can_diagnose ? '<span class="pill cyan">可验证</span>' : ''}
           ${q.question_type && q.question_type !== '错题' ? `<span class="pill">${esc(q.question_type)}</span>` : typePill(q.error_type)}
           <span class="pill">${esc(q.subject)}</span>
           ${difficultyBars(q.difficulty)}
@@ -1005,15 +1009,19 @@ async function openQuestion(id) {
         <div class="card" style="box-shadow:none;background:rgba(7,12,22,.35);margin-bottom:14px">
           <div style="font-size:13.5px;line-height:1.9">${esc(prettyMath(q.stem))}</div>
           ${q.formulas && q.formulas.length ? `<div style="margin-top:10px">${q.formulas.map((f) => `<span class="chip mono">${esc(prettyMath(f))}</span>`).join('')}</div>` : ''}
+          ${q.diagnostic ? `<div class="dx-actions">${diagnosticLink(q)}</div><details class="dx-reference"><summary>查看或编辑参考答案</summary>` : ''}
           <div class="field"><label for="editedAnswer">参考答案 · ${esc(q.answer_status)}</label>
             <textarea id="editedAnswer" maxlength="1800">${esc(q.answer||'')}</textarea>
             <button class="btn ghost sm" id="editAnswer">保存答案</button></div>
+          ${q.diagnostic ? '</details>' : ''}
         </div>
+        ${q.diagnostic ? '<details class="dx-reference"><summary>查看图谱推测与试算</summary>' : ''}
         ${q.question_type === '错题' && q.error_cause ? `<p class="question-cause">错因说明　${esc(q.error_cause)}</p>` : ''}
         <h4 style="margin:6px 0 2px;font-size:13px">${q.question_type === '错题' ? '薄弱点分析' : '关联复习路径'}</h4>
         <p class="tiny muted" style="margin:0 0 6px">${q.question_type === '错题' ? '主要薄弱点' : '建议复习'} ${esc(t.root_name || '—')} · 排序权重 ${pct(t.confidence || 0)}</p>
         ${traceChainHtml(t)}
         ${simulationHtml(q)}
+        ${q.diagnostic ? '</details>' : ''}
         <div class="divider"></div>
         <div class="grid-2 even" style="margin-top:0">
           <div>
@@ -1367,6 +1375,7 @@ async function renderReview(view) {
     <div class="seg" id="rSeg" style="margin-bottom:14px">
       ${subjects.map((s) => `<button data-v="${esc(s)}" class="${subject === s ? 'on' : ''}">${esc(s)}</button>`).join('')}
     </div>
+    ${diagnosticBanner(data.diagnostics)}
     <div class="review-summary">
       <div class="rs"><div class="n">${plan.total}<small>项</small></div><div class="l">今日计划</div></div>
       <div class="rs"><div class="n">${plan.done}<small>项</small></div><div class="l">已完成</div></div>
@@ -1615,6 +1624,7 @@ async function renderReport(view) {
     const s = r.summary;
     $('#reportBody').innerHTML = `
       <div class="diagnosis">${esc(r.diagnosis)}</div>
+      ${diagnosticStats(r.diagnostics)}
       <div class="stat-grid" style="margin-top:16px">
         <div class="stat"><div class="label">近七天录入错题</div><div class="num">${s.new_questions}<small>道</small></div><div class="delta">${s.personal_errors == null ? `含样题共 ${s.total_questions} 道` : `个人累计 ${s.personal_errors} 道`}</div></div>
         <div class="stat green"><div class="label">完成复习</div><div class="num">${s.reviews_done}<small>次</small></div><div class="delta">${s.reviews_done ? `自评通过率 ${pct(s.accuracy)}` : '暂无自评记录'}</div></div>

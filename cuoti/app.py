@@ -16,8 +16,9 @@ from urllib.parse import parse_qs, urlparse
 
 from . import access, ai_api
 from . import bench as bench_mod
-from .core import importer, llm, ocr, personal, quality, report, webkb
+from .core import diagnostics, importer, llm, ocr, personal, quality, report, webkb
 from .core.config import DATA_DIR, DEMO_DIR, WEB_DIR
+from .core.counterexamples import Invalid, from_question
 from .core.db import (
     USER_ID,
     days_between,
@@ -212,6 +213,7 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
             }
             for sub, p in plans.items()
         },
+        "diagnostics": diagnostics.queue(conn),
         "recent_questions": recent,
         "error_types": [{"type": r["error_type"], "count": r["n"]} for r in type_rows],
         "retention_curve": curve,
@@ -341,6 +343,11 @@ def build_question_detail(
         save=save_trace and q["question_type"] == "错题",
     )
     q["trace"] = t
+    q["diagnostic"] = from_question(q)
+    if q["diagnostic"]:
+        last = conn.execute("SELECT id FROM diagnostic_runs WHERE qid=? ORDER BY rowid DESC LIMIT 1",
+                            (qid,)).fetchone()
+        q["diagnostic"]["latest"] = last[0] if last else None
     q["simulation_options"] = simulation_options(conn, kg, q["kp_primary"])
     q["reviews"] = [
         dict(r)
@@ -506,6 +513,13 @@ class Handler(BaseHTTPRequestHandler):
                 and qs["subject"][0].strip() not in _subject_names(kg)
             ):
                 return self.json({"error": "科目不存在"}, 400)
+            if path == "/api/diagnostics":
+                return self.json(diagnostics.catalog(conn))
+            if re.fullmatch(r"/api/diagnostics/[0-9a-f]{32}", path):
+                try:
+                    return self.json(diagnostics.detail(conn, path.rsplit("/", 1)[1]))
+                except LookupError:
+                    return self.json({"error": "找不到这次验证。"}, 404)
             if path == "/api/state":
                 return self.json(build_state(conn, kg, index))
             if path == "/api/settings/preferences":
@@ -562,6 +576,7 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 for it in items:
                     it["kp_name"] = kg.name(it["kp_primary"])
+                    it["can_diagnose"] = bool(from_question(it))
                 return self.json({"items": items, "total": len(items)})
             if path.startswith("/api/questions/"):
                 qid = path.rsplit("/", 1)[-1]
@@ -577,12 +592,14 @@ class Handler(BaseHTTPRequestHandler):
                     )
                     due = due_items(conn, kg, subject=subject)
                     return self.json(
-                        {**due, "plan": plan, "plans": {subject: plan}, "subjects": _subject_names(kg)}
+                        {**due, "plan": plan, "plans": {subject: plan}, "subjects": _subject_names(kg),
+                         "diagnostics": diagnostics.queue(conn, subject)}
                     )
                 plans = _plans_by_subject(conn, kg)
                 return self.json(
                     {
                         **due_items(conn, kg),
+                        "diagnostics": diagnostics.queue(conn),
                         "plan": _merge_plans(plans),
                         "plans": plans,
                         "subjects": _subject_names(kg),
@@ -643,6 +660,24 @@ class Handler(BaseHTTPRequestHandler):
 
     # -------- API POST
     def handle_api_post(self, path: str, body: dict):
+        if re.fullmatch(r"/api/diagnostics(?:/[0-9a-f]{32})?", path):
+            conn = get_conn()
+            try:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    if path == "/api/diagnostics":
+                        result = diagnostics.start(conn, body)
+                    else:
+                        result = diagnostics.answer(conn, path.rsplit("/", 1)[1], body)
+                return self.json(result)
+            except Invalid as exc:
+                return self.json({"error": str(exc)}, 400)
+            except diagnostics.Stale:
+                return self.json({"error": "进度已更新或尚未到复测时间，请刷新查看。"}, 409)
+            except LookupError:
+                return self.json({"error": "找不到这次验证。"}, 404)
+            finally:
+                conn.close()
         if path == "/api/capture":
             return self.capture(body)
         if path == "/api/import":
@@ -902,7 +937,11 @@ class Handler(BaseHTTPRequestHandler):
                 question_id=qid,
                 save=qtype == "错题",
             )
-            updates = apply_error_evidence(conn, kg, t) if qtype == "错题" else {}
+            # 可用反例核验的题目只使用已确认的考点，不再连带扣减推测的先修点。
+            updates = {}
+            if qtype == "错题":
+                supported = from_question({"id": qid, "subject": subject, "stem": stem})
+                updates = apply_error_evidence(conn, kg, t, direct_only=bool(supported))
             for kid, change in updates.items():
                 change["name"] = kg.name(kid)
             conn.commit()

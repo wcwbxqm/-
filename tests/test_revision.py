@@ -632,6 +632,39 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(search(q="Q999999"), [])
         self.assertTrue(search(q="顺序表"))
 
+    def test_diagnostic_access_and_replay(self):
+        path = "/api/diagnostics"
+        self.call(path, token="", status=401)
+        self.assertEqual(len(self.call(path)["topics"]), 8)
+        payload = dict(qid="Q139", topic="array", params=[1000,1,4], answer="4000")
+        self.call(path, payload, token="", status=401)
+        self.call(path, {**payload, "answer": "1/0"}, status=400)
+        initial = self.call(path, payload)
+        url = path + "/" + initial["id"]
+        self.assertEqual(self.call(url), initial)
+        self.call(url, token=self.second, status=404)
+        response = dict(revision=1, answer="3996")
+        self.call(url, response, token=self.second, status=404)
+        self.call(url, {**response, "answer": "x"}, status=400)
+        self.assertEqual(self.call(url), initial)
+        self.assertIn("被删除", self.call(url, response)["result"]["note"])
+        self.call(url, response, status=409)
+        self.assertEqual(self.call("/api/questions/Q139")["diagnostic"]["latest"], initial["id"])
+        tasks = self.call("/api/review/today?" + urlencode(dict(subject="数据结构")))
+        self.assertIn(initial["id"], [t["id"] for t in tasks["diagnostics"]])
+        self.assertEqual(self.call(path,token=self.second)["queue"], [])
+
+    def test_new_exercise_link_and_no_unverified_prerequisite_penalty(self):
+        payload = dict(subject="数据结构", stem="顺序表有 23 个元素，每个占 4 字节，删除第 3 个元素，搬移多少字节？",
+                       answer="80", kp_ids=["cs_ds_array"], question_type="错题")
+        saved = self.call("/api/questions", payload, token=self.second)
+        self.assertEqual(list(saved["mastery_updates"]), ["cs_ds_array"])
+        q = saved["question"]
+        self.assertEqual(q["diagnostic"]["params"], [23,3,4])
+        run = self.call("/api/diagnostics", {**q["diagnostic"], "answer": "92"}, token=self.second)
+        self.assertEqual(run["qid"], q["id"])
+        self.assertEqual(run["phase"], "probe")
+
     def test_simulation_endpoint(self):
         path = "/api/questions/Q139/simulate"
         body = dict(kp_id="cs_ds_complexity", mastery=0.85)

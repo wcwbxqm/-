@@ -1,0 +1,324 @@
+"""按档案持久化的错因验证。题目、评分和阶段切换均在服务端执行。"""
+
+from __future__ import annotations
+
+import json
+import secrets
+from datetime import datetime, timedelta
+
+from .counterexamples import (
+    FAMILIES,
+    Invalid,
+    candidates,
+    from_question,
+    matching,
+    number,
+    select_probe,
+    simple_example,
+    transfer,
+)
+from .db import USER_ID, get_question, now_str
+from .personal import parameters
+from .scheduler import bkt_update
+
+
+class Stale(Exception):
+    pass
+
+
+def _status(row, now):
+    if row["phase"] == "waiting" and row["due"] <= now:
+        return "delayed"
+    return row["phase"]
+
+
+def _summary(row, now):
+    f = FAMILIES[row["topic"]]
+    return {
+        "id": row["id"],
+        "qid": row["qid"],
+        "topic": row["topic"],
+        "name": f.name,
+        "subject": f.subject,
+        "phase": _status(row, now),
+        "due": row["due"],
+        "updated": row["updated"],
+    }
+
+
+def queue(conn, subject=""):
+    now = now_str()
+    rows = conn.execute(
+        "SELECT id,qid,phase,topic,due,updated FROM diagnostic_runs "
+        "WHERE phase NOT IN ('done','ended') ORDER BY "
+        "CASE WHEN due<=? THEN 0 WHEN due IS NULL THEN 1 ELSE 2 END, due, updated DESC, rowid DESC",
+        (now,),
+    )
+    return [_summary(r, now) for r in rows if not subject or FAMILIES[r["topic"]].subject == subject]
+
+
+def catalog(conn):
+    topics = [
+        {
+            "id": k,
+            "name": f.name,
+            "fields": f.fields,
+            "params": f.default,
+            "unit": f.unit,
+            "subject": f.subject,
+            "text": f.question,
+            "constraint": f.constraint,
+        }
+        for k, f in FAMILIES.items()
+    ]
+    past = conn.execute(
+        "SELECT id,qid,phase,topic,due,updated FROM diagnostic_runs WHERE phase IN ('done','ended') "
+        "ORDER BY updated DESC, rowid DESC LIMIT 15"
+    )
+    return {"topics": topics, "queue": queue(conn), "past": [_summary(r, now_str()) for r in past]}
+
+
+def stats(conn):
+    """每轮只计首次迁移及首次延时答题，不把补练算进首答。"""
+    counts = {
+        "runs": 0,
+        "identified": 0,
+        "collision": 0,
+        "transfer": 0,
+        "transfer_ok": 0,
+        "delayed": 0,
+        "delayed_ok": 0,
+    }
+    for row in conn.execute("SELECT payload FROM diagnostic_runs"):
+        record = json.loads(row[0])
+        counts["runs"] += 1
+        counts["identified"] += int(record.get("result") == "consistent")
+        counts["collision"] += int(record.get("hidden", False))
+        for stage in ("transfer", "delayed"):
+            item = next((i for i in record["history"] if i["stage"] == stage), None)
+            if item:
+                counts[stage] += 1
+                counts[stage + "_ok"] += int(item["correct"])
+    return counts
+
+
+def _load(conn, uid):
+    r = conn.execute("SELECT * FROM diagnostic_runs WHERE id=?", (uid,)).fetchone()
+    if not r:
+        raise LookupError()
+    return r, json.loads(r["payload"])
+
+
+def _result(f, history):
+    live = matching(f, history)
+    first = matching(f, history[:1])
+    hidden = 0 in first and any(not a["correct"] for a in history[1:])
+    if len(live) == 1 and live[0]:
+        pattern = f.rules[live[0]]
+        title = "作答符合一种常见错误" if not hidden else "首题答对，换条件后出错"
+        note = f"这几次作答都符合「{pattern}」。建议先核对这一步。"
+        code = "consistent"
+    elif live == [0]:
+        title, note = "对照题也答对了", "目前的作答符合标准算法。"
+        code = "clear"
+    elif not live:
+        title, note = (
+            "暂时无法确定错因",
+            "没有一种已知算法能同时解释这些答案。请对照计算过程，检查是否换过做法或算错了数。",
+        )
+        code = "unknown"
+    else:
+        title, note = "仍有多种可能", "几种算法仍会得出相同结果，目前不能确定用了哪一种。"
+        code = "ambiguous"
+    # 默认只展示与第一题相符的错误算法和标准算法，避免把无关猜测当结论。
+    shown = sorted(set(first) | {0})
+    return {
+        "title": title,
+        "note": note,
+        "code": code,
+        "hidden": hidden,
+        "rows": [
+            {
+                "name": f.rules[j],
+                "standard": j == 0,
+                "fits": j in live,
+                "values": [str(f.predict(a["params"])[j]) for a in history],
+            }
+            for j in shown
+        ],
+    }
+
+
+def _contrast(f, initial):
+    """固定另外的条件，列出学生可复算的反例，不将探索操作计入成绩。"""
+    live = matching(f, initial)
+    if len(live) != 1 or live[0] == 0:
+        return None
+    j = live[0]
+    x = tuple(initial[-1]["params"])
+    groups = [[] for _ in x]
+    for y in candidates(f, x):
+        axis = next(i for i, (a, b) in enumerate(zip(x, y)) if a != b)
+        groups[axis].append(y)
+
+    def quality(group):
+        pairs = [(f.predict(y)[0], f.predict(y)[j]) for y in group]
+        return (len({a - b for a, b in pairs}), len(set(pairs)), len(group))
+
+    # 优先沿对照题刚刚改动的那个条件继续探索。
+    changed = next(i for i, v in enumerate(x) if v != initial[0]["params"][i])
+    axis = changed if len(groups[changed]) >= 2 else max(range(len(x)), key=lambda i: quality(groups[i]))
+    rows = []
+    for y in sorted([x, *groups[axis]]):
+        pred = f.predict(y)
+        rows.append(
+            {
+                "value": y[axis],
+                "correct": str(pred[0]),
+                "predicted": str(pred[j]),
+                "explain": f.correction(y),
+            }
+        )
+    mini = simple_example(f, j, initial)
+    return {
+        "field": f.fields[axis],
+        "name": f.rules[j],
+        "rows": rows if len(x) > 1 else [],
+        "base": x[axis],
+        "mini": mini,
+    }
+
+
+def _describe(f, h):
+    x = h["params"]
+    return {
+        **h,
+        "question": f.prompt(x, h["stage"] in ("transfer", "practice", "delayed")),
+        "solution": f.correction(x),
+    }
+
+
+def detail(conn, uid):
+    row, state = _load(conn, uid)
+    f = FAMILIES[row["topic"]]
+    info = _summary(row, now_str())
+    stage, history = info["phase"], state["history"]
+    x = state["next"]
+    info.update(revision=len(history), unit=f.unit)
+    if stage not in ("done", "ended", "waiting"):
+        info["question"] = f.prompt(x, stage != "probe")
+    if stage == "probe":
+        base = history[0]["params"]
+        info["changes"] = [f"{name}从 {a} 改为 {b}" for name, a, b in zip(f.fields, base, x) if a != b]
+        info["possibilities"] = len(matching(f, history))
+        info["previous"] = [{"answer": a["answer"], "question": f.prompt(a["params"])} for a in history]
+        return info
+    # 延时复测前不回显先前公式、答案、错因或待答参数。
+    if stage == "delayed":
+        return info
+    initial = [a for a in history if a["stage"] in ("initial", "probe")]
+    info["result"] = _result(f, initial)
+    info["contrast"] = _contrast(f, initial)
+    info["evidence"] = [_describe(f, a) for a in initial]
+    info["attempts"] = [_describe(f, a) for a in history[len(initial) :]]
+    return info
+
+
+def _attempt(f, stage, x, raw, now):
+    answer = number(raw)
+    return {
+        "stage": stage,
+        "params": x,
+        "answer": str(answer),
+        "correct": answer == f.predict(x)[0],
+        "ts": now,
+    }
+
+
+def start(conn, body):
+    topic, qid = body.get("topic"), body.get("qid")
+    if topic not in FAMILIES:
+        raise Invalid("请选择支持的题型。")
+    f = FAMILIES[topic]
+    x = f.check(body.get("params"))
+    if qid is not None:
+        if not isinstance(qid, str):
+            raise Invalid("题号无效。")
+        q = get_question(conn, qid)
+        match = from_question(q) if q else None
+        if not match or topic != match["topic"] or match["params"] != x:
+            raise Invalid("题目条件已变化，请从题库重新打开，或作为独立练习提交。")
+    now = now_str()
+    history = [_attempt(f, "initial", x, body.get("answer"), now)]
+    uid = secrets.token_hex(16)
+    state = {"history": history, "next": select_probe(f, history)}
+    conn.execute(
+        "INSERT INTO diagnostic_runs VALUES(?,?,?,?,?,?,?,?)",
+        (uid, topic, qid, "probe", None, now, now, json.dumps(state, ensure_ascii=False)),
+    )
+    return detail(conn, uid)
+
+
+def _observe(conn, uid, kp, correct, now):
+    """每天同一知识点最多采纳一次延时作答。不给客观作答虚构自评分。"""
+    if not conn.execute(
+        "INSERT OR IGNORE INTO diagnostic_observations VALUES(?,?,?,?)", (kp, now[:10], uid, int(correct))
+    ).rowcount:
+        return None
+    old = conn.execute(
+        "SELECT p_mastery FROM mastery WHERE user_id=? AND kp_id=?", (USER_ID, kp)
+    ).fetchone()
+    if not old:
+        raise Invalid("未找到本知识点的学习档案。")
+    before = old[0]
+    # 单个数值小问只覆盖知识点的一部分，因此只采纳四分之一的 BKT 变化量。
+    posterior = bkt_update(before, correct, params=parameters(conn), learning=False)
+    after = before + 0.25 * (posterior - before)
+    conn.execute("UPDATE mastery SET p_mastery=? WHERE user_id=? AND kp_id=?", (after, USER_ID, kp))
+    conn.execute("DELETE FROM plans WHERE user_id=?", (USER_ID,))
+    return {"before": round(before, 4), "after": round(after, 4)}
+
+
+def answer(conn, uid, body):
+    row, state = _load(conn, uid)
+    now = now_str()
+    f = FAMILIES[row["topic"]]
+    phase = _status(row, now)
+    history = state["history"]
+    if (
+        type(body.get("revision")) is not int
+        or body["revision"] != len(history)
+        or phase in ("waiting", "done", "ended")
+    ):
+        raise Stale()
+    attempt = _attempt(f, phase, state["next"], body.get("answer"), now)
+    history.append(attempt)
+    due = None
+    if phase == "probe":
+        live = matching(f, history)
+        more = select_probe(f, history) if len(live) > 1 and len(history) < 3 else None
+        if more:
+            state["next"] = more
+        else:
+            result = _result(f, history)
+            state.update(result=result["code"], hidden=result["hidden"], next=transfer(f, history))
+            phase = "transfer"
+    else:
+        if phase == "delayed":
+            attempt["update"] = _observe(conn, uid, f.kp, attempt["correct"], now)
+        if phase == "delayed" and attempt["correct"]:
+            phase, state["next"] = "done", None
+        else:
+            state["next"] = transfer(f, history)
+            if attempt["correct"]:
+                phase = "waiting"
+                due = (datetime.fromisoformat(now) + timedelta(hours=24)).isoformat(sep=" ")
+            else:
+                phase = "practice"
+    if not state["next"] and phase != "done":
+        phase, due = "ended", None
+    conn.execute(
+        "UPDATE diagnostic_runs SET phase=?, due=?, updated=?, payload=? WHERE id=?",
+        (phase, due, now, json.dumps(state, ensure_ascii=False), uid),
+    )
+    return detail(conn, uid)

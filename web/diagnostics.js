@@ -1,0 +1,232 @@
+'use strict';
+
+// 这组页面与题库共用登录态。浏览器只提交作答，不计算成绩。
+const DX_PHASE = {
+  initial:'原题', probe:'对照题', transfer:'迁移练习', practice:'补练',
+  waiting:'等待复测', delayed:'延时复测', done:'复测通过', ended:'本轮结束'
+};
+
+function diagnosticLink(q) {
+  if (!q.diagnostic) return '';
+  const latest = q.diagnostic.latest;
+  return `<a data-nav="close" href="#/diagnostics/${esc(q.id)}" class="btn primary sm">验证这道题的解法</a>
+    ${latest ? `<a data-nav="close" class="btn ghost sm" href="#/diagnostics/${esc(latest)}">最近一次验证</a>` : ''}`;
+}
+
+function diagnosticBanner(queue = [], home = false) {
+  const item = queue[0];
+  if (!home && !item) return '';
+  const title = item ? `${item.name} · ${DX_PHASE[item.phase]}` : '错因验证';
+  const desc = !item ? '输入你的答案，系统会只改一个条件，检验原来的解法是否还成立。'
+    : item.phase === 'waiting' ? `${item.due.slice(0,16)} 开放新题，检验隔天能否独立做对。`
+    : item.phase === 'delayed' ? '复测时间已到。请独立完成新题，系统会根据实际作答更新掌握度。'
+    : '上次的作答已保存，可以从这里继续。';
+  return `<section class="dx-banner"><div><b>${esc(title)}</b><p>${esc(desc)}</p></div>
+    <div class="dx-actions">
+    ${item ? `<a class="btn ghost sm" href="#/diagnostics">全部验证</a>` : ''}
+    <a class="btn primary sm" href="#/diagnostics${item ? '/' + esc(item.id) : ''}">${!item ? '开始验证' : item.phase === 'waiting' ? '查看记录' : '继续作答'}</a>
+    </div></section>`;
+}
+
+function diagnosticStats(d) {
+  if (!d?.runs) return '';
+  const fraction = (a, b) => b ? `${a} / ${b}` : '暂无作答';
+  return `<div class="card dx-stats"><h3>错因验证 · 累计 ${d.runs} 轮</h3>
+    <div><span>原题答对、对照题出错</span><b>${d.collision} 轮</b></div>
+    <div><span>迁移首答正确</span><b>${fraction(d.transfer_ok,d.transfer)}</b></div>
+    <div><span>延时复测首答正确</span><b>${fraction(d.delayed_ok,d.delayed)}</b></div>
+    <a class="btn sm ghost" href="#/diagnostics">查看记录</a></div>`;
+}
+
+function dxList(items) {
+  return items.map(r => `<a class="dx-record" href="#/diagnostics/${esc(r.id)}">
+    <span><b>${esc(r.name)}</b>${r.qid ? ' · '+esc(r.qid) : ''}
+    <small>${r.due ? '复测时间 '+esc(r.due.slice(0,16)) : esc(r.updated.slice(0,16))}</small></span>
+    <span class="pill ${r.phase==='delayed'?'amber':r.phase==='done'?'green':'cyan'}">${DX_PHASE[r.phase]}</span>
+  </a>`).join('');
+}
+
+function dxForm(unit, label) {
+  return `<form id="dxAnswerForm" class="dx-form">
+    <label for="dxAnswer">你的答案${unit ? '（'+esc(unit)+'）' : ''}</label>
+    <div><input type="text" id="dxAnswer" maxlength="30" autocomplete="off" placeholder="填准确值，循环小数写成分数" required>
+      <button type="submit" class="btn primary">${label}</button></div>
+    <p class="dx-error" role="alert"></p>
+  </form>`;
+}
+
+function dxSubmit(root, path, payload) {
+  const form = $('#dxAnswerForm',root);
+  if (!form) return;
+  const btn = $('button', form);
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (btn.disabled) return;
+    btn.disabled = true;
+    const url = location.hash;
+    try {
+      const body = {...payload(), answer: $('#dxAnswer',form).value.trim()};
+      const result = await api(path, {method:'POST', body});
+      App.state = null;
+      App.graph = null;
+      if (location.hash !== url || !root.isConnected) return;
+      const dest = '#/diagnostics/' + result.id;
+      if (dest === url) dxRun(root, result);
+      else location.hash = dest;
+    } catch (err) {
+      $('.dx-error',form).textContent = err.message;
+      btn.disabled = false;
+    }
+  };
+}
+
+function dxStart(root, data, source) {
+  const topic = data.topics.find(t=>t.id===source?.topic) || data.topics[0];
+  root.innerHTML = `<div class="dx-grid">
+    <div class="card dx-main">
+      <div class="dx-head"><h3>${source ? esc(source.qid)+' · 验证其中一问' : '选择题型'}</h3>
+        ${source ? '<a href="#/diagnostics">自定义练习</a>' : '<span>6 门课 · 8 种题型</span>'}</div>
+      ${source ? '' : `<div class="dx-topics">${data.topics.map(t=>`<button type="button" data-topic="${esc(t.id)}">
+        <small>${esc(t.subject)}</small>${esc(t.name)}</button>`).join('')}</div>`}
+      <div id="dxSetup"></div>
+    </div>
+    <aside class="card dx-aside"><h3>继续验证</h3>
+      ${data.queue.length ? dxList(data.queue) : '<p>尚无进行中的验证。提交原题答案后，进度会自动保存在当前档案。</p>'}
+      ${data.past.length ? '<h3>已结束的验证</h3>'+dxList(data.past) : ''}
+      <div class="divider"></div>
+      <h3>验证方法</h3>
+      <ol><li>填写当时算出的结果。</li><li>只改一个条件，区分可能的解法。</li>
+      <li>对照计算过程，再做一道新题。</li><li>答对后隔 24 小时独立复测。</li></ol>
+      <p>目前只验证这 8 类数值问题。若答案无法用已知算法解释，系统会保留“不确定”的结论。</p>
+    </aside></div>`;
+  function setup(t) {
+    const params = source ? source.params : t.params;
+    $$('[data-topic]',root).forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.topic===t.id)));
+    const slot = $('#dxSetup',root);
+    slot.innerHTML = `<section>
+      <h2>${esc(t.name)}</h2>
+      <p class="dx-question" id="dxPrompt"></p>
+      ${source ? '<p class="dx-sub">请核对上面的题目条件。只填写这一问的答案。</p>' :
+        `<details class="dx-reference"><summary>修改题目条件</summary><div class="dx-params">${t.fields.map((label,i)=>`<label>${esc(label)}
+          <input type="number" step="1" value="${params[i]}" required></label>`).join('')}</div><p>${esc(t.constraint)}</p></details>`}
+      ${dxForm(t.unit,'生成对照题')}
+      <p class="dx-sub">先独立作答。对照题完成后再显示计算过程。</p>
+    </section>`;
+    const inputs = $$('.dx-params input',slot);
+    const values = () => source ? params : inputs.map(el=>el.valueAsNumber);
+    function update() {
+      const x = values();
+      $('#dxPrompt',slot).textContent = t.text.replace(/\{(\d+)\}/g, (_,i)=>Number.isFinite(x[i]) ? x[i] : '□').replaceAll('+ -','− ');
+    }
+    inputs.forEach(el=>el.oninput=update);
+    update();
+    dxSubmit(slot,'/api/diagnostics',()=>({topic:t.id,params:values(),qid:source?.qid}));
+  }
+  $$('[data-topic]',root).forEach(b=>b.onclick=()=>setup(data.topics.find(t=>t.id===b.dataset.topic)));
+  setup(topic);
+}
+
+function dxCounterexample(d) {
+  const r = d.result;
+  const cells = vals => vals.map(v=>`<td>${esc(v)}</td>`).join('');
+  return `<section class="card dx-evidence">
+    <h2>${esc(r.title)}</h2><p id="dxConclusion">${esc(r.note)}</p>
+    <table><caption>同一组条件下，各种解法会算出什么结果${d.unit ? '（'+esc(d.unit)+'）' : ''}</caption>
+    <thead><tr><th>算法</th>${d.evidence.map((a,i)=>`<th>${i?'对照 '+i:'原题'}</th>`).join('')}</tr></thead>
+    <tbody><tr class="dx-own"><th>你的作答</th>${cells(d.evidence.map(a=>a.answer))}</tr>
+    ${r.rows.map(row=>`<tr class="${row.standard?'dx-standard':row.fits?'dx-match':''}">
+      <th>${esc(row.name)}${row.standard?'（标准）':row.fits?'（吻合）':''}</th>${cells(row.values)}</tr>`).join('')}</tbody></table>
+    ${d.evidence.map((a,i)=>`<details class="dx-reference" ${i===d.evidence.length-1?'open':''}>
+      <summary>${i?'对照题 '+i:'原题'} · ${a.correct?'答对':'答错'}</summary>
+      <p>${esc(a.question)}</p><p class="dx-solution">${esc(a.solution)}</p></details>`).join('')}
+    ${d.contrast?.rows.length ? `<div id="dxExplore" class="dx-explore"><label for="dxRange">沿用最后一道对照题，改变${esc(d.contrast.field)}</label>
+        <input id="dxRange" type="range" min="0" max="${d.contrast.rows.length-1}" step="1">
+        <output for="dxRange" id="dxPreview"></output></div>` : ''}
+  </section>`;
+}
+
+function dxExplorer(root, c) {
+  const slider = $('#dxRange', root);
+  if (!slider || !c) return;
+  const preview = $('#dxPreview', root);
+  slider.value = c.rows.findIndex(v=>v.value===c.base);
+  slider.oninput = () => {
+    const row = c.rows[slider.value];
+    slider.setAttribute('aria-valuetext',String(row.value));
+    preview.innerHTML = `<b>${esc(c.field)} = ${row.value}</b>
+      <div><span>${esc(c.name)}</span><strong>${esc(row.predicted)}</strong></div>
+      <div><span>标准计算</span><strong>${esc(row.correct)}</strong></div>
+      <p>${esc(row.explain)}</p>`;
+  };
+  slider.oninput();
+}
+
+function dxAttempts(attempts) {
+  if (!attempts?.length) return '';
+  return `<h3>练习记录</h3>${attempts.map(a=>`<details class="dx-reference" ${a===attempts.at(-1)?'open':''}>
+    <summary>${DX_PHASE[a.stage]} · ${a.correct?'答对':'答错'} · ${esc(a.ts.slice(5,16))}</summary>
+    <p>${esc(a.question)}</p><p>你填了 ${esc(a.answer)}。${esc(a.solution)}</p>
+    ${a.stage==='delayed' ? `<p>${a.update?`掌握度 ${pct(a.update.before)} → ${pct(a.update.after)}`:'该考点今天已更新过，本次只记录作答。'}</p>` : ''}
+    </details>`).join('')}`;
+}
+
+function dxRun(root, d) {
+  const phase = d.phase;
+  const step = {probe:1,transfer:2,practice:2,waiting:3,delayed:3,done:4,ended:4}[phase];
+  const title = phase==='probe' ? '只改变一个条件' : DX_PHASE[phase];
+  let note = '';
+  if (phase === 'waiting') note = `本次练习答对。${d.due.slice(0,16)} 后，请回到复习计划完成一道新题。`;
+  if (phase === 'done') note = '本轮延时复测已答对。可以在诊断报告中查看首答记录。';
+  if (phase === 'ended') note = '本轮可用的新题已做完，可更换题目条件开始新一轮。';
+  if (phase === 'practice') note = '上一题没有答对。核对下面的练习记录，再试一次。';
+  if (phase === 'delayed') note = '独立完成这道题。每个考点每天只用第一次延时复测更新掌握度。';
+  if (phase === 'transfer') note = '换一个情境试试。答对后，系统会安排 24 小时后的独立复测。';
+  root.innerHTML = `<div class="dx-head">
+    <h3>${esc(d.subject)} · ${esc(d.name)} ${esc(d.qid)}</h3>
+    <a href="#/diagnostics">所有验证</a></div>
+    <ol class="dx-progress">${['原题','对照题','迁移练习','延时复测'].map((s,i)=>`<li class="${i===step?'active':i<step?'done':''}">${i<step?'✓ ':''}${s}</li>`).join('')}</ol>
+    <div class="dx-grid ${d.result?'with-proof':''} ${phase==='delayed'?'dx-alone':''}">
+    ${d.result ? dxCounterexample(d) : ''}
+    <section class="card dx-main">
+      <h2>${title}</h2>
+      ${d.changes ? `<p class="dx-change">与原题相比，${esc(d.changes.join('，'))}，其余条件不变。</p>` : ''}
+      ${note ? `<p>${esc(note)}</p>` : ''}
+      ${d.question ? `<div class="dx-question">${esc(d.question)}</div>
+        ${dxForm(d.unit,phase==='probe'?'核对解法':'提交答案')}` : ''}
+      ${dxAttempts(d.attempts)}
+      ${d.contrast?.mini ? `<div class="dx-mini"><h3>一个可以手算的反例</h3>
+        <p>${esc(d.contrast.mini.question)}</p>
+        <p>按「${esc(d.contrast.name)}」会得到 ${esc(d.contrast.mini.predicted)} ${esc(d.unit)}。</p>
+        <p class="dx-solution">${esc(d.contrast.mini.solution)}</p></div>` : ''}
+      ${!d.question ? '<div class="dx-actions"><a class="btn primary sm" href="#/review">复习计划</a><a class="btn ghost sm" href="#/report">诊断报告</a></div>' : ''}
+    </section>
+    ${d.previous ? `<aside class="card dx-aside"><h3>已提交的答案</h3>
+      ${d.previous.map(h=>`<p>${esc(h.question)}</p><b>你填了 ${esc(h.answer)} ${esc(d.unit)}</b>`).join('')}
+      <div class="divider"></div>
+      <p>${d.possibilities>1 ? `有 ${d.possibilities} 种已知算法能算出你的结果。对照题会让它们的结果尽量不同。`
+         : '再算一次，检查原来的解法在新条件下能否成立。'}</p></aside>` : ''}
+    </div>`;
+  dxExplorer(root, d.contrast);
+  dxSubmit(root, '/api/diagnostics/'+d.id, ()=>({revision:d.revision}));
+  window.scrollTo(0,0);
+}
+
+async function renderDiagnostics(view) {
+  const key = location.hash.split('/')[2] || '';
+  view.innerHTML = '<section id="diagnostics">'+loading()+'</section>';
+  const root = $('#diagnostics',view);
+  if (/^[a-f0-9]{32}$/.test(key)) {
+    const d = await api('/api/diagnostics/'+key);
+    if (root.isConnected) dxRun(root,d);
+    return;
+  }
+  const [catalog, question] = await Promise.all([
+    api('/api/diagnostics'), /^Q[0-9]+$/.test(key) ? api('/api/questions/'+key) : null
+  ]);
+  if (!root.isConnected) return;
+  if (question && !question.diagnostic) {
+    root.innerHTML = empty('这道题暂时无法自动提取条件。<a href="#/diagnostics">手动选择题型</a>');
+    return;
+  }
+  dxStart(root, catalog, question?.diagnostic);
+}

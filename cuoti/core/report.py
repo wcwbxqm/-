@@ -6,7 +6,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, timedelta
 
-from . import trace as trace_mod
+from . import diagnostics, trace as trace_mod
 from .db import USER_ID, get_preferences, mastery_map, now_str
 from .kg import KnowledgeGraph
 from .scheduler import due_items, readiness
@@ -133,6 +133,7 @@ def weekly(conn: sqlite3.Connection, kg: KnowledgeGraph, user_id: str = USER_ID)
             "weak_count": sum(1 for m in m_map.values() if float(m.get("p_mastery", 0.5)) < prefs["gate"]),
             "planned_minutes": round(hours * 60),
         },
+        "diagnostics": diagnostics.stats(conn),
         "type_distribution": type_dist,
         "weak_points": weak,
         "traces": traces,
@@ -254,5 +255,13 @@ def to_markdown(report: dict) -> str:
     lines += ["", "## 六、明日行动清单", ""]
     for i, p in enumerate(report["plan"], 1):
         lines.append(f"{i}. **{p['name']}**（{p['minutes']} 分钟）—— {p['reason']}；{p['action']}")
-    lines += ["", "---", "", "由「错题溯源」系统自动生成。"]
+    d = report.get("diagnostics")
+    if d and d["runs"]:
+        lines += [
+            "", "## 七、错因验证（个人累计）", "",
+            f"- 已开始 {d['runs']} 轮，其中 {d['identified']} 轮作答与一种已知错误算法吻合。",
+            f"- 原题答对、对照题出错 {d['collision']} 轮。",
+            f"- 迁移首答正确 {d['transfer_ok']} 轮，共 {d['transfer']} 轮作答。",
+            f"- 延时复测首答正确 {d['delayed_ok']} 轮，共 {d['delayed']} 轮作答。",
+        ]
     return "\n".join(lines)

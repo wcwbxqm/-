@@ -25,6 +25,13 @@ CREATE TABLE IF NOT EXISTS generated(subject TEXT, fingerprint TEXT, stem TEXT, 
 CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY, subject TEXT, payload TEXT, ts TEXT);
 
 
+CREATE TABLE IF NOT EXISTS diagnostic_runs(
+  id TEXT PRIMARY KEY, topic TEXT NOT NULL, qid TEXT, phase TEXT NOT NULL,
+  due TEXT, created TEXT NOT NULL, updated TEXT NOT NULL, payload TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_diagnostic_due ON diagnostic_runs(phase,due);
+CREATE TABLE IF NOT EXISTS diagnostic_observations(
+  kp_id TEXT, day TEXT, run_id TEXT, correct INTEGER, PRIMARY KEY(kp_id,day));
+
 CREATE TABLE IF NOT EXISTS users(
   id TEXT PRIMARY KEY, name TEXT, grade TEXT, created_at TEXT);
 

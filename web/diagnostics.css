@@ -1,0 +1,89 @@
+/* 错因验证沿用题库配色。作答区与证据区可以在小屏上下排列。 */
+#diagnostics,.dx-stats,.dx-banner{font-size:14px;line-height:1.68}
+#diagnostics{max-width:1170px;margin:auto;overflow-wrap:anywhere}
+.dx-banner,.dx-head,.dx-actions,.dx-record,.dx-stats{display:flex;align-items:center;gap:12px}
+.dx-banner,.dx-head,.dx-record,.dx-stats{justify-content:space-between}
+.dx-banner,.dx-stats{border:1px solid var(--line-strong);border-radius:10px;padding:16px 20px;flex-wrap:wrap}
+.dx-banner{background:rgba(143,180,217,.075);margin-bottom:18px}
+.dx-banner b{font-size:16px}
+.dx-banner p{color:var(--txt-2);margin:3px 0 0}
+.dx-actions{flex-wrap:wrap}
+.dx-reference,.dx-actions,.dx-stats{margin-top:15px}
+.dx-reference>summary,.dx-head a{cursor:pointer;color:#abd2f5;font-size:14px}
+.dx-reference p{color:var(--txt-2);margin:8px 0 0}
+.dx-stats span,.dx-stats b{display:block}
+.dx-stats b{font-size:17px;font-variant-numeric:tabular-nums}
+.dx-stats span,.dx-head>span,#diagnostics .dx-sub,.dx-record small{font-size:13px;color:#a8b8ca}
+.dx-grid{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(270px,1fr);gap:20px;align-items:start}
+.dx-grid.with-proof{grid-template-columns:minmax(0,1.3fr) minmax(340px,1fr)}
+.dx-grid.dx-alone{display:block;max-width:750px;margin:auto}
+#diagnostics .card{padding:24px;min-width:0}
+#diagnostics h2{margin:0 0 8px;font-size:21px;line-height:1.45}
+#diagnostics h3{margin:0;font-size:16px}
+#diagnostics p{margin:8px 0;color:#c4d1e0}
+#diagnostics .dx-head{margin-bottom:16px;flex-wrap:wrap}
+#diagnostics .dx-topics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:22px}
+.dx-topics button{line-height:1.5;padding:11px;text-align:left;min-height:72px;background:var(--panel);border-radius:8px;border:1px solid var(--line)}
+.dx-topics small,.dx-record small{display:block;color:#a4b5c8}
+.dx-topics button[aria-pressed=true],.dx-topics button:hover{border-color:var(--cyan);background:#22364a}
+.dx-topics button[aria-pressed=true] small{color:#bbdefe}
+#diagnostics .dx-question{padding:17px 18px;background:#0e1824;border:1px solid var(--line);border-radius:8px;font-size:17px;line-height:1.8;color:#f2f6fb;margin:14px 0 0}
+.dx-aside ol{margin:12px 0;padding-left:20px}
+.dx-aside li{margin:7px 0}
+.dx-record{padding:12px 0;border-bottom:1px solid var(--line)}
+.dx-record:hover b{color:#abd2f5}
+.dx-record:last-of-type{border-bottom:none}
+.dx-record+.divider{margin-top:4px}
+.dx-record>span:last-child{flex-shrink:0}
+.dx-form{margin:21px 0 10px}
+.dx-form label,.dx-params label{display:block;margin-bottom:6px}
+.dx-form>div,.dx-params{display:flex;gap:10px}
+.dx-form button{flex-shrink:0}
+.dx-params{margin-top:15px;flex-wrap:wrap}
+.dx-params label{flex:1 1 120px;font-size:13px;color:var(--txt-2)}
+.dx-form input,.dx-params input{background:var(--bg);min-width:0;width:100%;border:1px solid var(--line-strong);border-radius:8px;padding:12px;color:var(--txt);font-size:16px}
+.dx-params input{margin-top:6px}
+#diagnostics :focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
+#diagnostics .dx-error{color:#f1ae99;margin:0}
+#diagnostics .dx-error:not(:empty){padding-top:8px}
+.dx-progress{list-style:none;display:grid;grid-template-columns:repeat(4,1fr);padding:0;gap:6px;margin:0 0 20px}
+.dx-progress li{border-top:3px solid var(--line-strong);padding-top:7px;color:#9aacc2}
+.dx-progress li.active{border-color:var(--cyan);color:#bddfff}
+.dx-progress li.done{border-color:var(--green);color:#add4c0}
+#diagnostics .dx-change{color:#a9d4ff}
+.dx-evidence table{table-layout:fixed;border-collapse:collapse;text-align:right;width:100%;font-variant-numeric:tabular-nums;margin:12px 0 18px}
+.dx-evidence caption{font-size:13px;text-align:left;color:#adbed3;margin-bottom:7px}
+.dx-evidence td,.dx-evidence th{padding:9px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:normal;font-size:14px}
+.dx-evidence th:first-child{font-weight:400;text-align:left;width:49%}
+.dx-evidence .dx-own{background:#23364a;color:#d7eafe}
+.dx-evidence .dx-match{background:#342b21;color:#f1cc9b}
+.dx-evidence .dx-standard,#diagnostics .dx-solution{color:#b4ddc4}
+.dx-explore{margin-top:16px;border-top:1px solid var(--line);padding-top:16px}
+.dx-explore input{display:block;width:100%;margin:14px 0}
+.dx-explore output>div{display:flex;gap:10px;justify-content:space-between;padding-top:4px}
+.dx-explore output>div:last-of-type{color:#b4ddc4}
+.dx-explore output>div:first-of-type{color:#f1cc9b}
+@media(max-width:1160px){
+  #diagnostics .dx-topics{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:1000px){
+  .dx-grid,.dx-grid.with-proof{grid-template-columns:1fr;gap:14px}
+  #diagnostics .card{padding:18px}
+  .dx-grid.with-proof .dx-explore{margin-bottom:0}
+}
+@media(max-width:640px){
+  #diagnostics .card{padding:15px}
+  #diagnostics .dx-question{font-size:16px;padding:14px}
+  #diagnostics h2{font-size:18px}
+  .dx-evidence th:first-child{width:43%}
+  .dx-evidence td,.dx-evidence th{font-size:13px;padding:8px 4px}
+  .dx-progress{font-size:12px}
+  .dx-params{gap:6px}
+  .dx-form>div{flex-wrap:wrap}
+  .dx-form button{width:100%;justify-content:center}
+  .dx-banner{padding:14px}
+  .nav-item{white-space:nowrap;flex-shrink:0}
+}
+
+.dx-mini{margin-top:22px;padding-top:18px;border-top:1px solid var(--line-strong)}
+.dx-form input::placeholder{font-size:13px;color:#9caec3}

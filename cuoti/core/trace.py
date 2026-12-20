@@ -321,7 +321,7 @@ def _action_text(kg, chain, top, primary):
 
 
 def apply_error_evidence(
-    conn: sqlite3.Connection, kg: KnowledgeGraph, trace: dict, user_id: str = USER_ID
+    conn: sqlite3.Connection, kg: KnowledgeGraph, trace: dict, user_id: str = USER_ID, *, direct_only=False
 ) -> dict:
     """把一次真实错误作为证据回写掌握度（贝叶斯式下调）。
 
@@ -338,6 +338,8 @@ def apply_error_evidence(
     for branch in trace.get("branches") or [trace]:
         for i, item in enumerate(branch["chain"]):
             direct = i == len(branch["chain"]) - 1
+            if direct_only and not direct:
+                continue
             strength = 1 if direct else float(item.get("edge_weight", 1)) * (0.55 if i == 0 else 0.3)
             if strength > effects.get(item["kp"], (0, None))[0]:
                 effects[item["kp"]] = (strength, item)
