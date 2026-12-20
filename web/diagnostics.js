@@ -82,12 +82,16 @@ function dxSubmit(root, path, payload) {
 
 function dxStart(root, data, source) {
   const topic = data.topics.find(t=>t.id===source?.topic) || data.topics[0];
+  const subjects = new Set(data.topics.map(t=>t.subject)).size;
   root.innerHTML = `<div class="dx-grid">
     <div class="card dx-main">
       <div class="dx-head"><h3>${source ? esc(source.qid)+' · 验证其中一问' : '选择题型'}</h3>
-        ${source ? '<a href="#/diagnostics">自定义练习</a>' : '<span>6 门课 · 8 种题型</span>'}</div>
+        <div class="dx-actions">
+          <button type="button" id="dxExtend" class="btn ghost sm">用模型扩展题型</button>
+          ${source ? '<a href="#/diagnostics">自定义练习</a>' : `<span>${subjects} 门课 · ${data.topics.length} 种题型</span>`}
+        </div></div>
       ${source ? '' : `<div class="dx-topics">${data.topics.map(t=>`<button type="button" data-topic="${esc(t.id)}">
-        <small>${esc(t.subject)}</small>${esc(t.name)}</button>`).join('')}</div>`}
+        <small>${esc(t.subject)}${t.custom ? ' · 模型扩展' : ''}</small>${esc(t.name)}</button>`).join('')}</div>`}
       <div id="dxSetup"></div>
     </div>
     <aside class="card dx-aside"><h3>继续验证</h3>
@@ -97,7 +101,7 @@ function dxStart(root, data, source) {
       <h3>验证方法</h3>
       <ol><li>填写当时算出的结果。</li><li>只改一个条件，区分可能的解法。</li>
       <li>对照计算过程，再做一道新题。</li><li>答对后隔 24 小时独立复测。</li></ol>
-      <p>目前只验证这 8 类数值问题。若答案无法用已知算法解释，系统会保留“不确定”的结论。</p>
+      <p>当前有 ${data.topics.length} 类数值题型。内置题型由规则定义，模型扩展题型需确认后加入；若答案无法用已知算法解释，系统会保留“不确定”的结论。</p>
     </aside></div>`;
   function setup(t) {
     const params = source ? source.params : t.params;
@@ -123,7 +127,108 @@ function dxStart(root, data, source) {
     dxSubmit(slot,'/api/diagnostics',()=>({topic:t.id,params:values(),qid:source?.qid}));
   }
   $$('[data-topic]',root).forEach(b=>b.onclick=()=>setup(data.topics.find(t=>t.id===b.dataset.topic)));
+  $('#dxExtend',root).onclick = () => dxOpenExtend(root, data);
   setup(topic);
+}
+
+function dxOpenExtend(root, data) {
+  const subjects = [...new Set(data.topics.map(t=>t.subject))];
+  const suggest = subjects.map(s=>`<option value="${esc(s)}"></option>`).join('');
+  openModal(`${modalHead('用模型扩展题型','模型只提出草案；公式、参数和模板由本地校验，确认后才加入题型列表。')}
+    <div class="modal-body">
+      <form id="dxExtendForm" class="form">
+        <div class="field"><label for="dxExtendSubject">学科</label>
+          <input id="dxExtendSubject" type="text" list="dxExtendSubjectList" maxlength="40" placeholder="例如：操作系统" required>
+          <datalist id="dxExtendSubjectList">${suggest}</datalist></div>
+        <div class="field"><label for="dxExtendName">题型名称</label>
+          <input id="dxExtendName" type="text" maxlength="40" placeholder="例如：平均等待时间" required></div>
+        <div class="field"><label for="dxExtendExample">示例题干（可选）</label>
+          <textarea id="dxExtendExample" maxlength="2000" placeholder="给模型一个具体例子，便于提取变量和标准算式"></textarea></div>
+        <div class="field"><label for="dxExtendAnswer">示例答案（可选）</label>
+          <input id="dxExtendAnswer" type="text" maxlength="60" placeholder="如果有，用它核对标准算式"></div>
+        <p class="dx-sub">模型生成的公式必须经过核对。当前只支持答案可写成有理数算式的数值题。</p>
+        <div class="dx-actions">
+          <button type="submit" class="btn primary" id="dxGenerate">生成题型草案</button>
+          <button type="button" class="btn ghost modal-close">取消</button>
+        </div>
+        <p class="dx-error" role="alert"></p>
+      </form>
+    </div>`);
+  const form = $('#dxExtendForm');
+  const button = $('#dxGenerate', form);
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (button.disabled) return;
+    const error = $('.dx-error', form);
+    error.textContent = '';
+    const body = {
+      subject: $('#dxExtendSubject', form).value.trim(),
+      topic: $('#dxExtendName', form).value.trim(),
+      example: $('#dxExtendExample', form).value.trim(),
+      answer: $('#dxExtendAnswer', form).value.trim(),
+    };
+    if (!body.subject || !body.topic) {
+      error.textContent = '请填写学科和题型名称。';
+      return;
+    }
+    button.disabled = true;
+    button.textContent = '生成中…';
+    try {
+      const result = await api('/api/diagnostics/families/propose', {method:'POST', body});
+      if (!$('#dxExtendForm') || !root.isConnected) return;
+      dxExtendPreview(root, data, result);
+    } catch (err) {
+      error.textContent = err.message;
+      button.disabled = false;
+      button.textContent = '生成题型草案';
+    }
+  };
+}
+
+function dxExtendPreview(root, data, result) {
+  const s = result.spec;
+  const v = result.validation;
+  const fields = s.fields.map((name, i)=>`${esc(name)} = ${esc(s.default[i])}`).join('，');
+  const wrong = s.wrong.map(rule=>`<tr><th>${esc(rule.name)}</th><td><code>${esc(rule.expression)}</code></td></tr>`).join('');
+  openModal(`${modalHead('确认模型题型草案', `${s.subject} · ${s.name}`)}
+    <div class="modal-body dx-spec">
+      <p class="dx-note">${esc(result.note)}</p>
+      <section><h3>默认参数</h3><p>${fields}</p><p>${esc(s.constraint)}</p></section>
+      <section><h3>标准解法</h3><p><code>${esc(s.standard_name)}：${esc(s.standard)}</code></p></section>
+      <section><h3>错误解法</h3><table>
+        <thead><tr><th>名称</th><th>算式</th></tr></thead><tbody>${wrong}</tbody></table></section>
+      <section><h3>题干模板</h3><p>${esc(s.question)}</p>
+        <p class="dx-sub">迁移：${esc(s.transfer)}</p>
+        <p class="dx-sub">说明：${esc(s.explain)}</p></section>
+      <p class="dx-sub">本地校验：${v.checked_samples} 个合法变式，标准值 ${esc(v.standard_at_default)}${v.reference_checked ? '，已核对示例答案' : ''}。</p>
+      <div class="dx-actions">
+        <button type="button" class="btn primary" id="dxConfirm">确认加入</button>
+        <button type="button" class="btn ghost" id="dxBack">返回修改</button>
+        <button type="button" class="btn ghost modal-close">取消</button>
+      </div>
+      <p class="dx-error" role="alert"></p>
+    </div>`);
+  const error = $('.dx-error', $('#modalRoot'));
+  const confirm = $('#dxConfirm');
+  confirm.onclick = async () => {
+    if (confirm.disabled) return;
+    error.textContent = '';
+    confirm.disabled = true;
+    confirm.textContent = '保存中…';
+    try {
+      const saved = await api('/api/diagnostics/families', {method:'POST', body:{spec:s}});
+      closeModal();
+      toast('题型已加入：' + saved.name);
+      if (!root.isConnected) return;
+      const catalog = await api('/api/diagnostics');
+      if (root.isConnected) dxStart(root, catalog);
+    } catch (err) {
+      error.textContent = err.message;
+      confirm.disabled = false;
+      confirm.textContent = '确认加入';
+    }
+  };
+  $('#dxBack').onclick = () => dxOpenExtend(root, data);
 }
 
 function dxCounterexample(d) {
@@ -166,7 +271,7 @@ function dxAttempts(attempts) {
   return `<h3>练习记录</h3>${attempts.map(a=>`<details class="dx-reference" ${a===attempts.at(-1)?'open':''}>
     <summary>${DX_PHASE[a.stage]} · ${a.correct?'答对':'答错'} · ${esc(a.ts.slice(5,16))}</summary>
     <p>${esc(a.question)}</p><p>你填了 ${esc(a.answer)}。${esc(a.solution)}</p>
-    ${a.stage==='delayed' ? `<p>${a.update?`掌握度 ${pct(a.update.before)} → ${pct(a.update.after)}`:'该考点今天已更新过，本次只记录作答。'}</p>` : ''}
+    ${a.stage==='delayed' ? `<p>${a.update?`掌握度 ${pct(a.update.before)} → ${pct(a.update.after)}`:a.update_note||'该考点今天已更新过，本次只记录作答。'}</p>` : ''}
     </details>`).join('')}`;
 }
 

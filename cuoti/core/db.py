@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS diagnostic_runs(
 CREATE INDEX IF NOT EXISTS idx_diagnostic_due ON diagnostic_runs(phase,due);
 CREATE TABLE IF NOT EXISTS diagnostic_observations(
   kp_id TEXT, day TEXT, run_id TEXT, correct INTEGER, PRIMARY KEY(kp_id,day));
+CREATE TABLE IF NOT EXISTS llm_families(
+  id TEXT PRIMARY KEY, subject TEXT NOT NULL, name TEXT NOT NULL, spec TEXT NOT NULL, created TEXT NOT NULL);
 
 CREATE TABLE IF NOT EXISTS users(
   id TEXT PRIMARY KEY, name TEXT, grade TEXT, created_at TEXT);

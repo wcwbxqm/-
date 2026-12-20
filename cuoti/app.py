@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import access, ai_api
 from . import bench as bench_mod
-from .core import diagnostics, importer, llm, ocr, personal, quality, report, webkb
+from .core import diagnostics, family_llm, importer, llm, ocr, personal, quality, report, webkb
 from .core.config import DATA_DIR, DEMO_DIR, WEB_DIR
 from .core.counterexamples import Invalid, from_question
 from .core.db import (
@@ -660,6 +660,27 @@ class Handler(BaseHTTPRequestHandler):
 
     # -------- API POST
     def handle_api_post(self, path: str, body: dict):
+        if path == "/api/diagnostics/families/propose":
+            conn = get_conn()
+            try:
+                return self.json(family_llm.propose(conn, body))
+            except Invalid as exc:
+                return self.json({"error": str(exc)}, 400)
+            except llm.LLMError as exc:
+                return self.json({"error": f"模型调用失败：{exc}"}, 400)
+            finally:
+                conn.close()
+        if path == "/api/diagnostics/families":
+            conn = get_conn()
+            try:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    result = family_llm.confirm(conn, body)
+                return self.json(result)
+            except Invalid as exc:
+                return self.json({"error": str(exc)}, 400)
+            finally:
+                conn.close()
         if re.fullmatch(r"/api/diagnostics(?:/[0-9a-f]{32})?", path):
             conn = get_conn()
             try:

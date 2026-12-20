@@ -18,6 +18,7 @@ from .counterexamples import (
     transfer,
 )
 from .db import USER_ID, get_question, now_str
+from .family_llm import accepted_families
 from .personal import parameters
 from .scheduler import bkt_update
 
@@ -32,8 +33,11 @@ def _status(row, now):
     return row["phase"]
 
 
-def _summary(row, now):
-    f = FAMILIES[row["topic"]]
+def _families(conn):
+    return {**FAMILIES, **accepted_families(conn)}
+
+
+def _summary(row, now, f):
     return {
         "id": row["id"],
         "qid": row["qid"],
@@ -48,16 +52,18 @@ def _summary(row, now):
 
 def queue(conn, subject=""):
     now = now_str()
+    families = _families(conn)
     rows = conn.execute(
         "SELECT id,qid,phase,topic,due,updated FROM diagnostic_runs "
         "WHERE phase NOT IN ('done','ended') ORDER BY "
         "CASE WHEN due<=? THEN 0 WHEN due IS NULL THEN 1 ELSE 2 END, due, updated DESC, rowid DESC",
         (now,),
     )
-    return [_summary(r, now) for r in rows if not subject or FAMILIES[r["topic"]].subject == subject]
+    return [_summary(r, now, families[r["topic"]]) for r in rows if not subject or families[r["topic"]].subject == subject]
 
 
 def catalog(conn):
+    families = _families(conn)
     topics = [
         {
             "id": k,
@@ -68,14 +74,15 @@ def catalog(conn):
             "subject": f.subject,
             "text": f.question,
             "constraint": f.constraint,
+            "custom": not k in FAMILIES,
         }
-        for k, f in FAMILIES.items()
+        for k, f in families.items()
     ]
     past = conn.execute(
         "SELECT id,qid,phase,topic,due,updated FROM diagnostic_runs WHERE phase IN ('done','ended') "
         "ORDER BY updated DESC, rowid DESC LIMIT 15"
     )
-    return {"topics": topics, "queue": queue(conn), "past": [_summary(r, now_str()) for r in past]}
+    return {"topics": topics, "queue": queue(conn), "past": [_summary(r, now_str(), families[r["topic"]]) for r in past]}
 
 
 def stats(conn):
@@ -200,8 +207,9 @@ def _describe(f, h):
 
 def detail(conn, uid):
     row, state = _load(conn, uid)
-    f = FAMILIES[row["topic"]]
-    info = _summary(row, now_str())
+    families = _families(conn)
+    f = families[row["topic"]]
+    info = _summary(row, now_str(), f)
     stage, history = info["phase"], state["history"]
     x = state["next"]
     info.update(revision=len(history), unit=f.unit)
@@ -237,9 +245,10 @@ def _attempt(f, stage, x, raw, now):
 
 def start(conn, body):
     topic, qid = body.get("topic"), body.get("qid")
-    if topic not in FAMILIES:
+    families = _families(conn)
+    if topic not in families:
         raise Invalid("请选择支持的题型。")
-    f = FAMILIES[topic]
+    f = families[topic]
     x = f.check(body.get("params"))
     if qid is not None:
         if not isinstance(qid, str):
@@ -261,6 +270,8 @@ def start(conn, body):
 
 def _observe(conn, uid, kp, correct, now):
     """每天同一知识点最多采纳一次延时作答。不给客观作答虚构自评分。"""
+    if not kp:
+        return None
     if not conn.execute(
         "INSERT OR IGNORE INTO diagnostic_observations VALUES(?,?,?,?)", (kp, now[:10], uid, int(correct))
     ).rowcount:
@@ -282,7 +293,7 @@ def _observe(conn, uid, kp, correct, now):
 def answer(conn, uid, body):
     row, state = _load(conn, uid)
     now = now_str()
-    f = FAMILIES[row["topic"]]
+    f = _families(conn)[row["topic"]]
     phase = _status(row, now)
     history = state["history"]
     if (
@@ -305,7 +316,10 @@ def answer(conn, uid, body):
             phase = "transfer"
     else:
         if phase == "delayed":
-            attempt["update"] = _observe(conn, uid, f.kp, attempt["correct"], now)
+            if f.kp:
+                attempt["update"] = _observe(conn, uid, f.kp, attempt["correct"], now)
+            else:
+                attempt["update_note"] = "此题型未绑定知识点，本次只记录作答。"
         if phase == "delayed" and attempt["correct"]:
             phase, state["next"] = "done", None
         else:

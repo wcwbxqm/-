@@ -44,6 +44,18 @@
 .dx-form input,.dx-params input{background:var(--bg);min-width:0;width:100%;border:1px solid var(--line-strong);border-radius:8px;padding:12px;color:var(--txt);font-size:16px}
 .dx-params input{margin-top:6px}
 #diagnostics :focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
+.dx-spec section{border-top:1px solid var(--line);padding:12px 0 3px;margin-top:12px}
+.dx-spec h3{font-size:14px;margin:0 0 6px}
+.dx-spec p{margin:5px 0}
+.dx-spec code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12.5px;color:#b8dcff}
+.dx-spec table{width:100%;border-collapse:collapse;margin:6px 0}
+.dx-spec table th,.dx-spec table td{text-align:left;border-bottom:1px solid var(--line);padding:7px 8px;font-size:12.5px;vertical-align:top}
+.dx-spec table th{font-weight:600;color:#d5e6f8}
+.dx-spec table th:first-child{width:34%}
+.dx-note{color:#a9d4ff}
+.dx-spec .dx-sub{color:#9fb1c6;font-size:12px}
+.dx-spec .dx-error{font-size:12.5px}
+.dx-spec .dx-actions{margin-top:12px}
 #diagnostics .dx-error{color:#f1ae99;margin:0}
 #diagnostics .dx-error:not(:empty){padding-top:8px}
 .dx-progress{list-style:none;display:grid;grid-template-columns:repeat(4,1fr);padding:0;gap:6px;margin:0 0 20px}

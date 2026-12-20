@@ -1,0 +1,481 @@
+# -*- coding: utf-8 -*-
+"""让模型提出可执行的数值题型，再由本地代码校验并注册。
+
+模型只负责提出变量、算式、错误解法和题干模板；不执行模型生成的代码。
+动态题型使用受限的分数运算表达式，注册前必须通过默认参数、合法变式、
+模板格式和可选参考答案检查。确认按钮由用户显式点击后才会写入数据库。
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import math
+import secrets
+from dataclasses import dataclass
+from datetime import datetime
+from fractions import Fraction
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from . import llm
+from .counterexamples import FAMILIES, Family, Invalid, number
+
+VARS = ("x1", "x2", "x3", "x4", "x5")
+MAX_EXPR = 400
+MAX_SAMPLES = 160
+
+
+class _ExpressionError(ValueError):
+    pass
+
+
+def _as_fraction(value) -> Fraction:
+    if isinstance(value, bool):
+        raise _ExpressionError("布尔值不能参与数值计算")
+    if isinstance(value, int):
+        return Fraction(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise _ExpressionError("算式结果必须是有限数")
+        return Fraction(str(value))
+    if isinstance(value, Fraction):
+        return value
+    raise _ExpressionError("表达式只能返回数值")
+
+
+def _eval(node: ast.AST, env: dict[str, Fraction]) -> Fraction | bool:
+    if isinstance(node, ast.Expression):
+        return _eval(node.body, env)
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, bool):
+            raise _ExpressionError("布尔值不能参与数值计算")
+        return _as_fraction(node.value)
+    if isinstance(node, ast.Name):
+        if node.id not in env:
+            raise _ExpressionError(f"未知变量 {node.id}")
+        return env[node.id]
+    if isinstance(node, ast.UnaryOp):
+        value = _eval(node.operand, env)
+        if isinstance(value, bool):
+            raise _ExpressionError("布尔值不能参与数值计算")
+        if isinstance(node.op, ast.USub):
+            return -value
+        if isinstance(node.op, ast.UAdd):
+            return value
+        if isinstance(node.op, ast.Not):
+            return not value
+        raise _ExpressionError("不支持的运算符")
+    if isinstance(node, ast.BinOp):
+        left = _eval(node.left, env)
+        right = _eval(node.right, env)
+        if isinstance(left, bool) or isinstance(right, bool):
+            raise _ExpressionError("布尔值不能参与数值计算")
+        try:
+            if isinstance(node.op, ast.Add):
+                return left + right
+            if isinstance(node.op, ast.Sub):
+                return left - right
+            if isinstance(node.op, ast.Mult):
+                return left * right
+            if isinstance(node.op, ast.Div):
+                if right == 0:
+                    raise _ExpressionError("除数不能为零")
+                return left / right
+            if isinstance(node.op, ast.FloorDiv):
+                if right == 0:
+                    raise _ExpressionError("除数不能为零")
+                return Fraction(left // right)
+            if isinstance(node.op, ast.Mod):
+                if right == 0:
+                    raise _ExpressionError("除数不能为零")
+                return left % right
+            if isinstance(node.op, ast.Pow):
+                if right.denominator != 1 or abs(right.numerator) > 20:
+                    raise _ExpressionError("指数必须是不超过 20 的整数")
+                return left ** right.numerator
+        except _ExpressionError:
+            raise
+        except (ArithmeticError, ValueError):
+            raise _ExpressionError("算式无法计算") from None
+        raise _ExpressionError("不支持的运算符")
+    if isinstance(node, ast.BoolOp):
+        if isinstance(node.op, ast.And):
+            for value in node.values:
+                if not _truth(_eval(value, env)):
+                    return False
+            return True
+        if isinstance(node.op, ast.Or):
+            for value in node.values:
+                if _truth(_eval(value, env)):
+                    return True
+            return False
+        raise _ExpressionError("不支持的逻辑运算")
+    if isinstance(node, ast.Compare):
+        left = _eval(node.left, env)
+        for op, comparator in zip(node.ops, node.comparators):
+            right = _eval(comparator, env)
+            if isinstance(left, bool) or isinstance(right, bool):
+                raise _ExpressionError("布尔值不能比较")
+            if isinstance(op, ast.Lt):
+                ok = left < right
+            elif isinstance(op, ast.LtE):
+                ok = left <= right
+            elif isinstance(op, ast.Gt):
+                ok = left > right
+            elif isinstance(op, ast.GtE):
+                ok = left >= right
+            elif isinstance(op, ast.Eq):
+                ok = left == right
+            elif isinstance(op, ast.NotEq):
+                ok = left != right
+            else:
+                raise _ExpressionError("不支持的比较运算")
+            if not ok:
+                return False
+            left = right
+        return True
+    if isinstance(node, ast.Call):
+        if not isinstance(node.func, ast.Name) or node.func.id not in {"min", "max", "abs", "floor", "ceil"}:
+            raise _ExpressionError("只支持 min、max、abs、floor、ceil")
+        if node.keywords:
+            raise _ExpressionError("函数不支持关键字参数")
+        if any(isinstance(arg, ast.Starred) for arg in node.args):
+            raise _ExpressionError("函数不支持展开参数")
+        args = [_eval(arg, env) for arg in node.args]
+        if any(isinstance(value, bool) for value in args):
+            raise _ExpressionError("布尔值不能参与数值计算")
+        name = node.func.id
+        if name == "abs" and len(args) == 1:
+            return abs(args[0])
+        if name == "floor" and len(args) == 1:
+            return Fraction(math.floor(args[0]))
+        if name == "ceil" and len(args) == 1:
+            return Fraction(math.ceil(args[0]))
+        if name in {"min", "max"} and args:
+            return min(args) if name == "min" else max(args)
+        raise _ExpressionError(f"{name} 的参数个数不正确")
+    raise _ExpressionError("表达式包含不支持的语法")
+
+
+def _truth(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    return bool(value)
+
+
+def _parse(expr: str, label: str = "表达式"):
+    if not isinstance(expr, str) or not expr.strip() or len(expr) > MAX_EXPR:
+        raise _ExpressionError(f"{label}长度须在 1 到 {MAX_EXPR} 个字符之间")
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except SyntaxError:
+        raise _ExpressionError(f"{label}语法错误") from None
+    if sum(1 for _ in ast.walk(tree)) > 180:
+        raise _ExpressionError(f"{label}过于复杂")
+    return tree
+
+
+def check_syntax(expr: str) -> None:
+    _parse(expr)
+
+
+def eval_num(expr: str, env: dict[str, Fraction]) -> Fraction:
+    tree = _parse(expr)
+    value = _eval(tree, env)
+    if isinstance(value, bool):
+        raise _ExpressionError("算式必须返回数值")
+    return value
+
+
+def eval_bool(expr: str, env: dict[str, Fraction]) -> bool:
+    tree = _parse(expr, "条件")
+    value = _eval(tree, env)
+    if not isinstance(value, bool):
+        raise _ExpressionError("valid 必须是布尔条件")
+    return value
+
+
+class WrongRule(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(min_length=2, max_length=40)
+    expression: str = Field(min_length=1, max_length=MAX_EXPR)
+
+
+class FamilySpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    subject: str = Field(min_length=1, max_length=40)
+    name: str = Field(min_length=2, max_length=40)
+    kp: str = Field(default="", max_length=100)
+    unit: str = Field(default="", max_length=20)
+    fields: list[str] = Field(min_length=1, max_length=5)
+    default: list[int] = Field(min_length=1, max_length=5)
+    pools: list[list[int]] = Field(min_length=1, max_length=5)
+    valid: str = Field(min_length=1, max_length=MAX_EXPR)
+    standard_name: str = Field(min_length=2, max_length=40)
+    standard: str = Field(min_length=1, max_length=MAX_EXPR)
+    wrong: list[WrongRule] = Field(min_length=2, max_length=6)
+    question: str = Field(min_length=6, max_length=600)
+    transfer: str = Field(min_length=6, max_length=600)
+    explain: str = Field(min_length=6, max_length=600)
+    constraint: str = Field(min_length=4, max_length=300)
+
+
+@dataclass(frozen=True)
+class ValidationReport:
+    standard_at_default: str
+    rules: tuple[str, ...]
+    checked_samples: int
+    reference_checked: bool
+
+
+def _env(values) -> dict[str, Fraction]:
+    return {VARS[i]: Fraction(int(value)) for i, value in enumerate(values)}
+
+
+def _validate_shape(spec: FamilySpec) -> None:
+    if len(spec.fields) != len(spec.default) or len(spec.pools) != len(spec.default):
+        raise Invalid("字段、默认值和参数池的数量必须一致。")
+    if any(not f.strip() or len(f) > 24 for f in spec.fields):
+        raise Invalid("字段名必须是 1 至 24 个字符。")
+    if len(set(spec.fields)) != len(spec.fields):
+        raise Invalid("字段名不能重复。")
+    if any(type(v) is not int or abs(v) > 100000 for v in spec.default):
+        raise Invalid("默认值必须是整数，且绝对值不超过 100000。")
+    if any(not isinstance(pool, list) or not 2 <= len(pool) <= 12 for pool in spec.pools):
+        raise Invalid("每个参数池需要 2 至 12 个整数。")
+    if any(any(type(v) is not int or abs(v) > 100000 for v in pool) for pool in spec.pools):
+        raise Invalid("参数池只能包含绝对值不超过 100000 的整数。")
+    total = 1
+    for pool in spec.pools:
+        total *= len(set(pool))
+    if total > 60000:
+        raise Invalid("参数池组合过多，请减少每列数量。")
+    if len({n.name for n in spec.wrong} | {spec.standard_name}) != len(spec.wrong) + 1:
+        raise Invalid("标准解法和错误解法的名称不能重复。")
+    for expression in [spec.valid, spec.standard, *(rule.expression for rule in spec.wrong)]:
+        try:
+            check_syntax(expression)
+        except _ExpressionError as exc:
+            raise Invalid(f"表达式无法解析：{exc}") from None
+    for template in (spec.question, spec.transfer, spec.explain):
+        try:
+            template.format(*spec.default)
+        except (IndexError, KeyError, ValueError):
+            raise Invalid("题干模板的占位符超出字段数量。") from None
+
+
+def validate_family(spec: FamilySpec, reference_answer: str = "") -> ValidationReport:
+    _validate_shape(spec)
+    points = [tuple(spec.default)]
+    for i, pool in enumerate(spec.pools):
+        for value in pool:
+            point = list(spec.default)
+            point[i] = value
+            points.append(tuple(point))
+    unique_points = list(dict.fromkeys(points))
+    valid_points = []
+    for point in unique_points:
+        try:
+            if eval_bool(spec.valid, _env(point)):
+                valid_points.append(point)
+        except _ExpressionError as exc:
+            raise Invalid(f"valid 条件无法计算：{exc}") from None
+    if tuple(spec.default) not in valid_points:
+        raise Invalid("默认参数不满足 valid 条件。")
+    if len(valid_points) < 2:
+        raise Invalid("参数池中没有足够的合法变式，无法生成对照题。")
+    predictions: dict[str, list[Fraction]] = {}
+    for expression in [spec.standard, *(rule.expression for rule in spec.wrong)]:
+        values = []
+        for point in valid_points:
+            try:
+                values.append(eval_num(expression, _env(point)))
+            except _ExpressionError as exc:
+                raise Invalid(f"算式无法计算：{exc}") from None
+        predictions[expression] = values
+    standard_values = predictions[spec.standard]
+    wrong_values = []
+    for index, rule in enumerate(spec.wrong):
+        values = predictions[rule.expression]
+        if all(a == b for a, b in zip(standard_values, values)):
+            raise Invalid(f"错误解法「{rule.name}」在所有合法变式上都与标准解法相同。")
+        for old in spec.wrong[:index]:
+            if all(a == b for a, b in zip(values, predictions[old.expression])):
+                raise Invalid(f"错误解法「{rule.name}」与「{old.name}」在所有合法变式上等价。")
+        wrong_values.append(values)
+    reference_checked = False
+    reference = str(reference_answer or "").strip()
+    if reference:
+        try:
+            expected = number(reference)
+        except Invalid:
+            expected = None
+        if expected is None:
+            raise Invalid("示例答案必须是整数、小数或分数。")
+        if standard_values[0] != expected:
+            raise Invalid("标准算式在默认参数下与示例答案不一致。")
+        reference_checked = True
+    return ValidationReport(
+        standard_at_default=str(standard_values[0]),
+        rules=(spec.standard_name, *(rule.name for rule in spec.wrong)),
+        checked_samples=len(valid_points),
+        reference_checked=reference_checked,
+    )
+
+
+def build_family(spec: FamilySpec) -> Family:
+    def valid_fn(*values):
+        try:
+            return eval_bool(spec.valid, _env(values))
+        except _ExpressionError as exc:
+            raise Invalid(f"参数不满足题型约束：{exc}") from None
+
+    def solve_fn(*values):
+        env = _env(values)
+        results = []
+        for expression in [spec.standard, *(rule.expression for rule in spec.wrong)]:
+            try:
+                results.append(eval_num(expression, env))
+            except _ExpressionError as exc:
+                raise Invalid(f"题型算式无法计算：{exc}") from None
+        return tuple(results)
+
+    return Family(
+        name=spec.name,
+        subject=spec.subject,
+        kp=spec.kp,
+        unit=spec.unit,
+        fields=tuple(spec.fields),
+        default=tuple(spec.default),
+        pools=tuple(tuple(pool) for pool in spec.pools),
+        valid=valid_fn,
+        question=spec.question,
+        transfer=spec.transfer,
+        explain=spec.explain,
+        rules=(spec.standard_name, *(rule.name for rule in spec.wrong)),
+        solve=solve_fn,
+        constraint=spec.constraint,
+    )
+
+
+SYSTEM_PROMPT = """你是课程错因验证系统的数值题型设计器。根据用户给的学科、题型名称、可选示例题干和示例答案，提出一个可计算、可生成对照题的题型草案。
+只返回一个 JSON 对象，不要 Markdown，不要解释。字段必须严格为：
+{
+  "subject": "学科",
+  "name": "题型名称",
+  "kp": "",
+  "unit": "",
+  "fields": ["字段1", "字段2"],
+  "default": [10, 20],
+  "pools": [[2, 4, 8], [10, 20, 40]],
+  "valid": "x1 >= 2 and x2 >= 0",
+  "standard_name": "标准解法",
+  "standard": "x2 / x1",
+  "wrong": [{"name": "错误解法A", "expression": "..."}, {"name": "错误解法B", "expression": "..."}],
+  "question": "含 {0}、{1} 的题干模板",
+  "transfer": "换情境后的题干模板",
+  "explain": "含 {0}、{1} 的计算说明模板",
+  "constraint": "参数约束说明"
+}
+变量只能是 x1 到 x5，数量等于 fields 的长度。只允许使用 + - * / // % **、括号、整数、比较、and/or/not，以及 min、max、abs、floor、ceil；不能使用属性、下标、lambda、import、exec、eval、自定义函数。所有结果必须是有理数，不要使用 sqrt、pi、三角函数或小数近似。
+default 和 pools 必须是整数列表，pools 每列 2 至 12 个数，全部组合不超过 60000；默认参数必须满足 valid。wrong 必须给 2 至 6 个真实可能发生的错误解法，不能只改名字；每个错误解法至少要在某个合法变式上与标准解法不同，两个错误解法之间也不能在所有合法变式上等价。
+题干、迁移题干和 explain 模板使用 {0}、{1} 等占位符；模板中不要写答案。若提供了示例答案，标准算式在默认参数下必须等于它。若无法提出可执行模型，返回 {"error": "原因"}。"""
+
+
+def _llm_output_error(exc: Exception) -> str:
+    text = str(exc).replace("\n", " ").strip()
+    return text[:360] or "模型输出不符合题型定义要求"
+
+
+def _normalize(spec: FamilySpec, subject: str, topic: str, conn) -> FamilySpec:
+    kp = spec.kp.strip()
+    if kp and not conn.execute("SELECT 1 FROM knowledge_points WHERE id=?", (kp,)).fetchone():
+        kp = ""
+    return spec.model_copy(update={"subject": subject, "name": spec.name or topic, "kp": kp})
+
+
+def propose(conn, body: dict) -> dict:
+    subject = str(body.get("subject") or "").strip()
+    topic = str(body.get("topic") or "").strip()
+    example = str(body.get("example") or "").strip()[:2000]
+    answer = str(body.get("answer") or "").strip()[:60]
+    if not subject or len(subject) > 40:
+        raise Invalid("请填写学科名称。")
+    if not topic or len(topic) < 2 or len(topic) > 40:
+        raise Invalid("请填写 2 至 40 个字符的题型名称。")
+    if not llm.status().get("enabled"):
+        raise Invalid("当前未启用大模型，无法生成新题型。")
+    user = json.dumps(
+        {"subject": subject, "topic": topic, "example": example, "answer": answer},
+        ensure_ascii=False,
+    )
+    last_error = ""
+    for attempt in range(2):
+        system = SYSTEM_PROMPT
+        if attempt:
+            system += f" 上一次输出未通过校验：{last_error}。请重新生成完整 JSON。"
+        try:
+            raw = llm.chat_json(system, user, temperature=0.1)
+            if not isinstance(raw, dict) or raw.get("error"):
+                raise Invalid(str(raw.get("error") or "模型未返回 JSON 对象"))
+            if not raw.get("subject"):
+                raw["subject"] = subject
+            if not raw.get("name"):
+                raw["name"] = topic
+            spec = FamilySpec.model_validate(raw)
+            spec = _normalize(spec, subject, topic, conn)
+            report = validate_family(spec, answer)
+            return {
+                "spec": spec.model_dump(),
+                "validation": {
+                    "standard_at_default": report.standard_at_default,
+                    "rules": list(report.rules),
+                    "checked_samples": report.checked_samples,
+                    "reference_checked": report.reference_checked,
+                },
+                "note": "草案由模型生成，尚未加入题型列表。请核对公式、参数范围和模板，再确认加入。",
+            }
+        except (ValidationError, Invalid, _ExpressionError) as exc:
+            last_error = _llm_output_error(exc)
+    raise Invalid(f"模型生成的题型未通过校验：{last_error}")
+
+
+def confirm(conn, body: dict) -> dict:
+    raw = body.get("spec")
+    if not isinstance(raw, dict):
+        raise Invalid("缺少题型草案。")
+    try:
+        spec = FamilySpec.model_validate(raw)
+    except ValidationError as exc:
+        raise Invalid(f"题型草案格式不正确：{_llm_output_error(exc)}") from None
+    spec = _normalize(spec, spec.subject, spec.name, conn)
+    validate_family(spec)
+    for family in FAMILIES.values():
+        if family.name == spec.name and family.subject == spec.subject:
+            raise Invalid("已有同名题型，请修改名称。")
+    if conn.execute(
+        "SELECT 1 FROM llm_families WHERE subject=? AND name=?", (spec.subject, spec.name)
+    ).fetchone():
+        raise Invalid("已有同名题型，请修改名称。")
+    ident = "llm_" + secrets.token_hex(12)
+    build_family(spec)  # 再构造一次，确保数据库中的定义可以执行
+    conn.execute(
+        "INSERT INTO llm_families(id, subject, name, spec, created) VALUES(?,?,?,?,?)",
+        (ident, spec.subject, spec.name, spec.model_dump_json(), datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+    )
+    return {"id": ident, "name": spec.name, "subject": spec.subject}
+
+
+def accepted_families(conn) -> dict[str, Family]:
+    families: dict[str, Family] = {}
+    for row in conn.execute("SELECT id, spec FROM llm_families ORDER BY created, id"):
+        try:
+            spec = FamilySpec.model_validate_json(row["spec"])
+            validate_family(spec)
+            families[row["id"]] = build_family(spec)
+        except (ValidationError, Invalid, _ExpressionError, TypeError, ValueError):
+            # 已存草案损坏或不兼容时不阻塞内置题型。
+            continue
+    return families
