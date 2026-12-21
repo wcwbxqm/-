@@ -13,7 +13,7 @@ from . import llm, quality, webkb
 from .bm25 import BM25
 from .db import now_str
 from .importer import extract_text
-from .study import checked, topic
+from .study import checked, clear_plan, topic
 from .text import tokenize
 
 MAX_PAGES = 500
@@ -130,10 +130,29 @@ def remove(conn, subject, did):
         raise ValueError("请选择要移除的资料") from None
     if not conn.execute("SELECT 1 FROM course_docs WHERE subject=? AND id=?", (subject, did)).fetchone():
         raise ValueError("当前科目没有此资料")
+    owned = [r[0] for r in conn.execute(
+        "SELECT DISTINCT kp_id FROM course_topics WHERE doc_id=? AND owned=1 AND kp_id IS NOT NULL",
+        (did,),
+    )]
     # 显式清理子表，避免连接未启用级联时留下无法读取的页码和知识点。
     conn.execute("DELETE FROM course_pages WHERE doc_id=?", (did,))
     conn.execute("DELETE FROM course_topics WHERE doc_id=?", (did,))
     conn.execute("DELETE FROM course_docs WHERE subject=? AND id=?", (subject, did))
+    for kid in owned:
+        still_used = (
+            conn.execute("SELECT 1 FROM course_topics WHERE kp_id=? LIMIT 1", (kid,)).fetchone()
+            or conn.execute("SELECT 1 FROM questions WHERE kp_primary=? OR kp_tags LIKE ? LIMIT 1",
+                            (kid, f'%"{kid}"%')).fetchone()
+            or conn.execute("SELECT 1 FROM study_notes WHERE kp=? LIMIT 1", (kid,)).fetchone()
+        )
+        if still_used:
+            continue
+        conn.execute("DELETE FROM kp_edges WHERE src=? OR dst=?", (kid, kid))
+        conn.execute("DELETE FROM mastery WHERE kp_id=?", (kid,))
+        conn.execute("DELETE FROM evidence WHERE kp=?", (kid,))
+        conn.execute("DELETE FROM diagnostic_observations WHERE kp_id=?", (kid,))
+        conn.execute("DELETE FROM knowledge_points WHERE id=?", (kid,))
+    clear_plan(conn, subject)
     return {"ok": True, "id": did}
 
 
@@ -245,23 +264,28 @@ def analyze(conn, kg, subject, doc_id):
         points, engine = _local_topics(kg, subject, pages, text)
     existing = {row["name"]: row["id"] for row in conn.execute(
         "SELECT name,id FROM knowledge_points WHERE subject=?", (subject,))}
+    previous_owned = {row["kp_id"]: int(row["owned"] or 0) for row in conn.execute(
+        "SELECT kp_id,owned FROM course_topics WHERE doc_id=? AND kp_id IS NOT NULL", (doc_id,))}
     conn.execute("DELETE FROM course_topics WHERE doc_id=?", (doc_id,))
     saved = []
     for point in points:
         kid = point.get("kp_id") or existing.get(point["name"])
+        new_node = False
         if not kid:
             kid = webkb.insert_node(conn, subject, point["name"],
                                     point.get("chapter") or "课件资料",
                                     point.get("description") or f"由「{subject}」课件提取。",
                                     point.get("aliases") or ())
             existing[point["name"]] = kid
+            new_node = True
         conn.execute(
-            "INSERT INTO course_topics(doc_id,name,kp_id,description,pages,engine,created) "
-            "VALUES(?,?,?,?,?,?,?) ON CONFLICT(doc_id,name) DO UPDATE SET "
+            "INSERT INTO course_topics(doc_id,name,kp_id,description,pages,engine,owned,created) "
+            "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(doc_id,name) DO UPDATE SET "
             "kp_id=excluded.kp_id,description=excluded.description,pages=excluded.pages,"
-            "engine=excluded.engine,created=excluded.created",
+            "engine=excluded.engine,owned=excluded.owned,created=excluded.created",
             (doc_id, point["name"], kid, point.get("description") or "",
-             json.dumps(point.get("pages") or [], ensure_ascii=False), engine, now_str()),
+             json.dumps(point.get("pages") or [], ensure_ascii=False), engine,
+             1 if new_node else previous_owned.get(kid, 0), now_str()),
         )
         saved.append({**point, "kp_id": kid, "engine": engine})
     if engine == "模型提取":
@@ -276,6 +300,7 @@ def analyze(conn, kg, subject, doc_id):
                 src = names.get(prereq)
                 if src and src != dst and not webkb._creates_cycle(conn, src, dst):
                     conn.execute("INSERT OR IGNORE INTO kp_edges VALUES(?,?,?)", (src, dst, 0.7))
+    clear_plan(conn, subject)
     return {"points": saved, "engine": engine, "document": dict(document)}
 
 
@@ -304,7 +329,7 @@ def search(conn, kg, subject, query="", kid="", doc_id=0, seq=0):
     for row in rows:
         text = row["content"]
         if seq:
-            return {"pages": [dict(row)]}
+            return {"pages": [dict(row)], "count": 1}
         # 检索结果必须能在原文中找到关键词或别名，避免无关页面充当出处。
         folded = text.casefold()
         hits = [w for w in terms if w in folded]

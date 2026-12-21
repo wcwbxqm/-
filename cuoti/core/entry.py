@@ -103,8 +103,16 @@ def create_question(conn, body, *, kg=None, index=None, paper=None, refresh_id=N
         raise ValueError()
     if not 0.0 <= float(body.get("difficulty", 0.5)) <= 1:
         raise ValueError()
-    analysis = body.get("analysis") or ""
-    steps = body.get("solution_steps") or []
+    analysis = body.get("analysis", "")
+    if analysis is None:
+        analysis = ""
+    steps = body.get("solution_steps", [])
+    if steps is None:
+        steps = []
+    if not isinstance(analysis, str) or len(analysis) > 8000:
+        raise ValueError("解析格式有误或过长")
+    if not isinstance(steps, list) or len(steps) > 100 or any(not isinstance(s, str) or len(s) > 1000 for s in steps):
+        raise ValueError("解题步骤须为文字列表")
     if steps:
         analysis = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(steps))
     emb = vectorize(stem)

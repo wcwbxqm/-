@@ -2,6 +2,7 @@
    错因验证 · 自适应复习
    统一视觉体系：浅色默认，深色由 data-theme 切换
    ========================================================= */
+[hidden]{display:none!important}
 :root{
   color-scheme:light;
   --bg:#f6f7f9;

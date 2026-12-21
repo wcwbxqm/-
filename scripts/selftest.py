@@ -175,13 +175,16 @@ def main():
     check("POST /api/questions 入库", code == 200 and new_id.startswith("Q") and new_id != "", new_id)
     check("保存后生成补漏链", t.get("start_name") == "因式分解" and "配方法" in chain, " -> ".join(chain))
     check(
-        "掌握度证据回写",
-        len(saved.get("mastery_updates") or {}) >= 1,
-        str(len(saved.get("mastery_updates") or {})),
+        "统一保存为普通题且不扣掌握度",
+        q.get("question_type") == "普通题" and not (saved.get("mastery_updates") or {}),
+        f"type={q.get('question_type')}, updates={len(saved.get('mastery_updates') or {})}",
     )
 
     code, updated = get_json("/api/state")
-    check("首页溯源来自本人错题", code == 200 and any(
+    check("首页题目记录包含新题", code == 200 and any(
+        r["id"] == new_id for r in updated["recent_questions"]
+    ))
+    check("普通题不写入个人错题", code == 200 and not any(
         r["question_id"] == new_id for r in updated["recent_traces"]
     ))
     code, detail = get_json(f"/api/questions/{new_id}")

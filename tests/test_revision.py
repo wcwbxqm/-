@@ -446,7 +446,7 @@ class DataTest(unittest.TestCase):
         result = report.weekly(self.conn, self.kg)
         self.assertEqual(result["summary"]["personal_errors"], 2)
         self.assertEqual(result["type_distribution"], [dict(type="概念性错误", count=2, ratio=1.0)])
-        self.assertEqual({k["id"] for k in result["weak_points"]}, {"cs_ds_array", "cs_ds_link"})
+        self.assertEqual({k["id"] for k in result["weak_points"]}, {"cs_ds_array"})
         self.assertIn("个人累计题目 | 2 |", report.to_markdown(result))
 
     def test_question_review_history_is_specific(self):
@@ -554,6 +554,9 @@ class HttpTest(unittest.TestCase):
         )
         self.call("/api/capture", dict(text="题干"), status=400)
         self.call("/api/capture", dict(subject="数学", image="bad image"), status=400)
+        base = dict(subject="数学", stem="计算 2+3", answer="5", kp_ids=["shu_youli"])
+        for bad in ({"analysis": {}}, {"solution_steps": "步骤一"}, {"solution_steps": [{}]}):
+            self.call("/api/questions", {**base, **bad}, status=400)
 
     def test_concurrent_once(self):
         payload = dict(subject="数学", stem="解方程 5x-6=39", kp_ids=["shu_yiyuan"], question_type="错题")

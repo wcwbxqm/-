@@ -69,10 +69,11 @@ def weekly(conn: sqlite3.Connection, kg: KnowledgeGraph, user_id: str = USER_ID)
     ).fetchall()
 
     m_map = mastery_map(conn, user_id)
+    evidence = study.assessed(conn)
     weak = []
     for r in kp_rows:
         kp_id = r["kp_primary"]
-        if not kg.has(kp_id):
+        if not kg.has(kp_id) or kp_id not in evidence:
             continue
         m = m_map.get(kp_id, {})
         p = float(m.get("p_mastery", 0.5))
@@ -105,25 +106,21 @@ def weekly(conn: sqlite3.Connection, kg: KnowledgeGraph, user_id: str = USER_ID)
 
     progress = courses.counts(conn)
     plan = []
-    if progress:
-        active = {row[0] for row in conn.execute(
-            "SELECT subject FROM study_exams WHERE deadline>=?", (end[:10],))}
-        for course in progress:
-            sub = course["subject"]
-            if active and sub not in active:
-                continue
-            today = get_plan(conn, kg, user_id, subject=sub, max_questions=prefs["plan_per_subject"])
-            for task in today["tasks"]:
-                if not task["done"]:
-                    plan.append(dict(kp_id=task["kp_id"], name=sub+" · "+task["kp_name"],
-                                     reason=task["reason"], action=task["kind"], minutes=task["minutes"]))
-    else:
+    active = {row[0] for row in conn.execute(
+        "SELECT subject FROM study_exams WHERE deadline>=?", (end[:10],))}
+    subjects = sorted(active) if active else [c["subject"] for c in progress]
+    for sub in subjects:
+        today = get_plan(conn, kg, user_id, subject=sub, max_questions=prefs["plan_per_subject"])
+        for task in today["tasks"]:
+            if not task["done"]:
+                plan.append(dict(kp_id=task["kp_id"], name=sub+" · "+task["kp_name"],
+                                 reason=task["reason"], action=task["kind"], minutes=task["minutes"]))
+    if not progress and not active:
         for item in due_items(conn, kg, user_id, limit=5)["items"]:
             plan.append(dict(kp_id=item["kp_id"], name=item["name"], reason=item["reason"],
                              action=item["action"], minutes=8 if item["mastery"] < .5 else 6))
 
     trend = _trend(conn, user_id, days=14)
-    evidence = study.assessed(conn)
     values = [m["p_mastery"] for k, m in m_map.items() if k in evidence and kg.has(k)]
     mastery_avg = sum(values) / len(values) if values else 0.0
     paper_count = conn.execute(

@@ -226,7 +226,12 @@ def _normalize_llm_output(
     if parsed.answer and not quality.solve(text) and not _extract_answer(text):
         from .question_gen import _solve_again
 
-        if quality.canonical(parsed.answer) != quality.canonical(_solve_again(parsed.subject, text)):
+        try:
+            if quality.canonical(parsed.answer) != quality.canonical(_solve_again(parsed.subject, text)):
+                data["answer"] = ""
+        except (llm.LLMError, ValueError):
+            # 二次核验暂时不可用时，保留已经通过 Schema 与候选校验的结构化结果，
+            # 但不把未经二次核验的答案当作可信答案。
             data["answer"] = ""
 
     seen = set()

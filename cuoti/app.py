@@ -27,6 +27,7 @@ from .core.db import (
     get_preferences,
     get_question,
     init_db,
+    count_questions,
     list_questions,
     mastery_map,
     now_str,
@@ -131,7 +132,8 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
         q["kp_name"] = kg.name(q["kp_primary"])
 
     type_rows = conn.execute(
-        "SELECT error_type, COUNT(*) AS n FROM questions WHERE source='user' AND question_type='错题' GROUP BY error_type ORDER BY n DESC"
+        "SELECT error_type, COUNT(*) AS n FROM questions WHERE source='user' "
+        "AND trim(coalesce(error_type,''))<>'' GROUP BY error_type ORDER BY n DESC"
     ).fetchall()
     week_n = int(week["n"] or 0)
     # 平均保留率预测：优先使用已经复习过的知识点，按“上次复习至今 + 未来天数”计算；
@@ -162,10 +164,8 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
     q_count = {
         r["kp"]: r["n"]
         for r in conn.execute("""
-            SELECT COALESCE(n.kp,q.kp_primary) AS kp, COUNT(DISTINCT q.id) AS n
-            FROM questions q LEFT JOIN study_notes n ON n.qid=q.id
-            WHERE n.qid IS NOT NULL OR (q.source='user' AND q.question_type='错题')
-            GROUP BY COALESCE(n.kp,q.kp_primary)""")
+            SELECT q.kp_primary AS kp, COUNT(*) AS n
+            FROM questions q GROUP BY q.kp_primary""")
     }
 
     return {
@@ -193,8 +193,7 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
         "courses": course_counts,
         "study_counts": [dict(r) for r in conn.execute(
             "SELECT q.subject,count(DISTINCT q.id) AS total FROM questions q "
-            "LEFT JOIN study_notes n ON n.qid=q.id WHERE n.qid IS NOT NULL "
-            "OR (q.source='user' AND q.question_type='错题') GROUP BY q.subject ORDER BY total DESC")],
+            "WHERE q.source='user' GROUP BY q.subject ORDER BY total DESC")],
         "subjects": _subject_names(kg),
         "preferences": get_preferences(conn),
         "plan": {
@@ -510,7 +509,8 @@ class Handler(BaseHTTPRequestHandler):
             kg, _ = get_ctx(conn)
             with conn:
                 result = study_api.dispatch(conn, kg, self.command, path, params)
-            if path == "/api/study/import-course" and result["added"]:
+            if (path == "/api/study/import-course" and result["added"]) or \
+                    path in ("/api/study/materials/analyze", "/api/study/remove"):
                 invalidate()
             return self.json(result)
         except ValueError as exc:
@@ -608,6 +608,7 @@ class Handler(BaseHTTPRequestHandler):
                 if re.fullmatch(r"[Qq][0-9]{1,18}", query):
                     question_id = "Q" + query[1:].zfill(3)
                     items = list_questions(conn, subject=subject, kp=kp, question_id=question_id)
+                    total = len(items)
                 elif query:
                     if len(query) > 500:
                         raise ValueError()
@@ -626,15 +627,17 @@ class Handler(BaseHTTPRequestHandler):
                     items = [x for x in items if not kp or x["kp_primary"] == kp][:n]
                     for item in items:
                         item["kp_tags"] = json.loads(item["kp_tags"] or "[]")
+                    total = len(items)
                 else:
                     offset = max(0, int((qs.get("offset") or ["0"])[0]))
                     items = list_questions(
                         conn, limit=max(1, min(300, limit)), subject=subject, kp=kp, offset=offset
                     )
+                    total = count_questions(conn, subject=subject, kp=kp)
                 for it in items:
                     it["kp_name"] = kg.name(it["kp_primary"])
                     it["can_diagnose"] = bool(from_question(it))
-                return self.json({"items": items, "total": len(items)})
+                return self.json({"items": items, "total": total})
             if path.startswith("/api/questions/"):
                 qid = path.rsplit("/", 1)[-1]
                 detail = build_question_detail(conn, kg, index, qid)

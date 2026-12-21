@@ -207,6 +207,22 @@ class StudyTests(unittest.TestCase):
             (SUBJECT,)).fetchone()[0], 2)
         materials.remove(self.c, SUBJECT, doc["id"])
         self.assertEqual(self.c.execute("SELECT count(*) FROM course_topics").fetchone()[0], 0)
+        self.assertEqual(self.c.execute(
+            "SELECT count(*) FROM knowledge_points WHERE subject=? AND name IN ('顺序表删除','树的遍历')",
+            (SUBJECT,)).fetchone()[0], 0)
+
+    def test_material_model_failure_falls_back(self):
+        doc = materials.upload(self.c, SUBJECT, slides())
+        with patch.object(llm, "status", return_value={"enabled": True}), \
+                patch.object(llm, "chat_json", side_effect=llm.LLMError("timeout")):
+            failed = materials.analyze(self.c, self.kg, SUBJECT, doc["id"])
+        self.assertIn(failed["engine"], {"本地匹配", "本地提取"})
+        self.assertTrue(failed["points"])
+        with patch.object(llm, "status", return_value={"enabled": True}), \
+                patch.object(llm, "chat_json", return_value={"nodes": [{"name": "坏输出"}]}):
+            malformed = materials.analyze(self.c, self.kg, SUBJECT, doc["id"])
+        self.assertIn(malformed["engine"], {"本地匹配", "本地提取"})
+        self.assertTrue(self.c.execute("SELECT count(*) FROM course_topics").fetchone()[0] > 0)
 
     def test_text_and_unreadable_material(self):
         self.assertEqual(materials.extract("test.md", "第一行\n\n第二行".encode()), ("段", ["第一行", "第二行"]))
@@ -270,9 +286,25 @@ class StudyHTTPTests(unittest.TestCase):
         call("/api/study/materials", {**slides(), "subject": SUBJECT})
         self.assertFalse(call("/api/study/materials" + query, user="student")["documents"])
         self.assertEqual(call("/api/study/pages" + query + "&kp=" + ARRAY)["pages"][0]["seq"], 3)
+        unique = "课件质量检查点"
+        doc = call("/api/study/materials", {
+            "subject": SUBJECT, "name": "质量检查.md",
+            "data": base64.b64encode((unique + "：顺序表删除需要移动元素。").encode()).decode(),
+        })
+        outcome = {"nodes": [{
+            "name": unique, "chapter": "检查章节", "description": "用于验证课件知识点提取和缓存刷新。",
+            "aliases": [], "prerequisites": [],
+        }]}
+        with patch.object(llm, "status", return_value={"enabled": True}), \
+                patch.object(llm, "chat_json", return_value=outcome):
+            analyzed = call("/api/study/materials/analyze", {"subject": SUBJECT, "doc": doc["id"]})
+        self.assertEqual(analyzed["engine"], "模型提取")
+        graph = call("/api/kg")
+        self.assertTrue(any(node["name"] == unique for node in graph["nodes"]))
         call("/api/study/exam", dict(subject=SUBJECT, deadline=date.today().isoformat(), minutes=10))
         state = call("/api/state")
-        self.assertEqual(state["study_counts"], [{"subject": SUBJECT, "total": 1}])
+        self.assertEqual(call("/api/state", user="student")["study_counts"],
+                         [{"subject": SUBJECT, "total": 1}])
         self.assertEqual(state["due_preview"][0]["kp_id"], COMPLEXITY)
         grade = dict(kp_id=COMPLEXITY, question_id="Q139", grade=1, personal=True)
         call("/api/review/grade", grade)

@@ -13,6 +13,8 @@ const App = {
   filters: { q: '', subject: '' },
   graph: null,
   capture: null,
+  routeToken: 0,
+  questionSerial: 0,
   timers: [],
 };
 
@@ -234,6 +236,7 @@ function openModal(html, opts = {}) {
 }
 
 function closeModal() {
+  App.questionSerial += 1;
   const root = $('#modalRoot');
   root.classList.remove('open');
   root.innerHTML = '';
@@ -340,6 +343,8 @@ function setNav(page) {
 }
 
 async function route() {
+  const token = ++App.routeToken;
+  closeModal();
   const hash = location.hash.replace(/^#\//, '');
   const page = hash.startsWith('diagnostics/') ? 'diagnostics'
     : hash.startsWith('rubrics/') ? 'rubrics'
@@ -352,6 +357,7 @@ async function route() {
   try {
     await PAGES[page].render(view);
   } catch (e) {
+    if (App.routeToken !== token) return;
     console.error(e);
     view.innerHTML = empty(`页面加载失败：${esc(e.message)}<br><br><button class="btn ghost" data-nav="reload">重试</button>`);
   }
@@ -892,7 +898,7 @@ async function saveQuestion(u) {
       engine: u.engine,
     };
     const res = await api('/api/questions', { method: 'POST', body: payload });
-    toast(res.duplicate ? '题库中已有该题，掌握度未重复扣减' : '已保存');
+    toast(res.duplicate ? '题库中已有该题，未重复保存' : '已保存');
     App.state = null;
     App.graph = null;
     App.questions = [];
@@ -901,6 +907,7 @@ async function saveQuestion(u) {
     toast(e.message, 'err');
   } finally {
     btn.disabled = false;
+    btn.textContent = '保存到题库';
   }
 }
 
@@ -936,17 +943,26 @@ function showSaved(res) {
    3. 题库
    ========================================================= */
 async function renderQuestions(view) {
+  const routeToken = App.routeToken;
   if (!App.questions.length) {
     const data = await api('/api/questions?limit=300');
+    if (App.routeToken !== routeToken) return;
     App.questions = data.items || [];
   }
-  if (!App.state) await loadState();
-  if (!App.graph) App.graph = await api('/api/kg');
+  if (!App.state) {
+    await loadState();
+    if (App.routeToken !== routeToken) return;
+  }
+  if (!App.graph) {
+    App.graph = await api('/api/kg');
+    if (App.routeToken !== routeToken) return;
+  }
   let reviewByQ = {};
   try {
     const today = await api('/api/review/today');
+    if (App.routeToken !== routeToken) return;
     (today.plan?.tasks || []).forEach(t => { if (t.question_id) reviewByQ[t.question_id] = t; });
-  } catch (e) {}
+  } catch (e) { if (App.routeToken !== routeToken) return; }
   App.filters.kp = App.filters.kp || '';
   App.filters.sort = App.filters.sort || 'new';
   const qsubjects = App.state.subjects || [];
@@ -984,7 +1000,7 @@ async function renderQuestions(view) {
     try {
       list = (!q && !subject && !kp) ? App.questions : (await api('/api/questions?' + params)).items;
     } catch (err) { toast(err.message, 'err'); return; }
-    if (ticket !== serial || App.page !== 'questions') return;
+    if (ticket !== serial || App.page !== 'questions' || App.routeToken !== routeToken) return;
     const sortMode = App.filters.sort;
     list = [...list].sort((a, b) => {
       if (sortMode === 'difficulty') return Number(b.difficulty || 0) - Number(a.difficulty || 0);
@@ -1103,9 +1119,11 @@ function bindSimulation(question) {
 }
 
 async function openQuestion(id) {
+  const serial = ++App.questionSerial;
   openModal(`${modalHead('加载中…', id)}<div class="modal-body">${loading()}</div>`);
   try {
     const q = await api('/api/questions/' + encodeURIComponent(id));
+    if (serial !== App.questionSerial) return;
     const t = q.trace || {};
     openModal(`${modalHead(`${q.id} · ${q.subject}`, `录入于 ${q.created_at} · ${q.ocr_engine || 'manual'}`)}
       <div class="modal-body">
@@ -1151,6 +1169,9 @@ async function openQuestion(id) {
       try {
         await api(`/api/questions/${encodeURIComponent(id)}/answer`,{method:'POST',body:{answer:$('#editedAnswer').value}});
         App.state=null;
+        App.graph=null;
+        App.questions=[];
+        await route();
         await openQuestion(id);
         toast('答案已保存');
       } catch(e){toast(e.message,'err');}
@@ -1164,6 +1185,7 @@ async function openQuestion(id) {
       } catch (e) { toast(e.message, 'err'); btn.disabled = false; btn.textContent = '重新计算溯源'; }
     };
   } catch (e) {
+    if (serial !== App.questionSerial) return;
     openModal(`${modalHead('加载失败', e.message)}<div class="modal-body">${empty('请稍后重试')}</div>`);
   }
 }
@@ -1172,7 +1194,13 @@ async function openQuestion(id) {
    4. 溯源图谱
    ========================================================= */
 async function renderGraph(view) {
+  const routeToken = App.routeToken;
+  if (!App.state) {
+    await loadState();
+    if (App.routeToken !== routeToken) return;
+  }
   const data = App.graph || await api('/api/kg');
+  if (App.routeToken !== routeToken) return;
   App.graph = data;
   const subjects = data.stats.subjects && data.stats.subjects.length ? data.stats.subjects : ['数学'];
   const focusSubject = data.nodes.find(n => n.id === App.graphFocus?.id)?.subject;
@@ -1317,7 +1345,8 @@ async function renderGraph(view) {
         <text class="node-label" y="${(n.r + 11).toFixed(1)}">${esc(n.name.length > 9 ? n.name.slice(0, 9) + '…' : n.name)}</text>
       </g>`;
     }).join('');
-    viewport.innerHTML = `<g transform="translate(${vt.x},${vt.y}) scale(${vt.k})">${edgeHtml}${nodeHtml}</g>`;
+    // 平移和缩放只由外层 #viewport 承担，避免内层再应用一次同样的变换。
+    viewport.innerHTML = `<g>${edgeHtml}${nodeHtml}</g>`;
   };
 
   const applyTransform = () => {
@@ -1351,11 +1380,12 @@ async function renderGraph(view) {
 
   svg.addEventListener('pointerdown', (evt) => {
     const nodeEl = evt.target.closest('.node');
-    start = { ...pointerPos(evt), vx: vt.x, vy: vt.y };
+    const p = pointerPos(evt);
+    start = { ...p, vx: vt.x, vy: vt.y, lastX: p.sx, lastY: p.sy };
     moved = 0;
     if (nodeEl) {
       dragNode = byId[nodeEl.dataset.id];
-      nodeEl.setPointerCapture(evt.pointerId);
+      svg.setPointerCapture(evt.pointerId);
     } else {
       panning = true;
       svg.classList.add('dragging');
@@ -1364,7 +1394,9 @@ async function renderGraph(view) {
   svg.addEventListener('pointermove', (evt) => {
     if (!start) return;
     const p = pointerPos(evt);
-    const dx = evt.movementX || 0, dy = evt.movementY || 0;
+    const dx = p.sx - start.lastX, dy = p.sy - start.lastY;
+    start.lastX = p.sx;
+    start.lastY = p.sy;
     moved += Math.abs(dx) + Math.abs(dy);
     if (dragNode) {
       dragNode.x += dx / vt.k;
@@ -1513,13 +1545,18 @@ function kindPill(kind) {
   return `<span class="pill ${cls}">${esc(kind)}</span>`;
 }
 
+let reviewSerial = 0;
 async function renderReview(view) {
+  const serial = ++reviewSerial;
+  const routeToken = App.routeToken;
   const state = App.state || await api('/api/state');
+  if (serial !== reviewSerial || App.routeToken !== routeToken) return;
   App.state = state;
   const subjects = state.subjects && state.subjects.length ? state.subjects : ['数学'];
   const subject = subjects.includes(App.reviewSubject) ? App.reviewSubject : (state.exams?.[0]?.subject || state.courses?.[0]?.subject || state.study_counts?.[0]?.subject || subjects[0]);
   App.reviewSubject = subject;
   const data = await api(`/api/review/today?subject=${encodeURIComponent(subject)}`);
+  if (serial !== reviewSerial || App.routeToken !== routeToken) return;
   const plan = data.plan || { tasks: [], total: 0, done: 0, remaining: 0, minutes: 0, progress: 0 };
   const tasks = plan.tasks || [];
   const course = plan.course_items || [];
@@ -1647,7 +1684,7 @@ async function renderReview(view) {
 
   $$('#rSeg button').forEach((b) => b.onclick = () => {
     App.reviewSubject = b.dataset.v;
-    renderReview(view);
+    renderReview(view).catch(e => toast(e.message, 'err'));
   });
   $('#continueReview')?.addEventListener('click', () => {
     const next = tasks.find(t => !t.done);
@@ -1692,6 +1729,7 @@ function openImportBatch(items, filename, subject) {
         <button class="btn primary" id="saveImport">保存选中</button>
         <span class="tiny muted" id="importProgress"></span>
       </div>
+      <div id="importErrors" class="tiny" style="color:var(--red);margin-top:8px"></div>
     </div>`);
   $('#importAll').onchange = () => {
     $$('.import-check').forEach((x) => x.checked = $('#importAll').checked);
@@ -1702,10 +1740,11 @@ function openImportBatch(items, filename, subject) {
     const btn = $('#saveImport');
     btn.disabled = true;
     let ok = 0;
+    const failures = [];
     for (let n = 0; n < picks.length; n += 1) {
       const i = picks[n];
       const stem = $(`.import-stem[data-i="${i}"]`).value.trim();
-      if (!stem) continue;
+      if (!stem) { failures.push({ i, message: '题干为空' }); continue; }
       $('#importProgress').textContent = `保存中 ${n + 1}/${picks.length}`;
       try {
         const cap = await api('/api/capture', { method: 'POST', body: { text: stem, subject } });
@@ -1725,13 +1764,24 @@ function openImportBatch(items, filename, subject) {
           },
         });
         ok += 1;
+        const check = $(`.import-check[data-i="${i}"]`);
+        if (check) check.checked = false;
       } catch (e) {
-        console.warn('import save failed', i, e);
+        failures.push({ i, message: e.message || '保存失败' });
       }
     }
     App.state = null;
     App.graph = null;
     App.questions = [];
+    if (failures.length) {
+      btn.disabled = false;
+      $('#importProgress').textContent = `已保存 ${ok} 道，${failures.length} 道失败`;
+      $('#importErrors').textContent = failures.slice(0, 5)
+        .map(f => `第 ${f.i + 1} 道：${f.message}`).join('；')
+        + (failures.length > 5 ? `；另有 ${failures.length - 5} 道失败` : '');
+      toast(`已保存 ${ok} 道，${failures.length} 道失败`, 'err');
+      return;
+    }
     closeModal();
     toast(`已保存 ${ok} 道题`, ok ? 'ok' : 'err');
     if (ok) location.hash = '#/questions';
@@ -1811,7 +1861,11 @@ function showTaskResult(r) {
 /* =========================================================
    6. 诊断报告
    ========================================================= */
+let reportSerial = 0;
 async function renderReport(view) {
+  const serial = ++reportSerial;
+  const routeToken = App.routeToken;
+  let drawTicket = 0;
   view.innerHTML = `<div class="week-head">
       <div><span class="pill violet">学习周报</span> <span class="tiny muted" id="reportTime"></span></div>
       <div class="row">
@@ -1823,7 +1877,9 @@ async function renderReport(view) {
     <div id="reportBody">${loading('正在生成学习周报…')}</div>`;
 
   const draw = async (snapshot) => {
+    const ticket = ++drawTicket;
     const r = snapshot || await api('/api/report/weekly?ts=' + Date.now());
+    if (ticket !== drawTicket || App.routeToken !== routeToken || serial !== reportSerial) return;
     $('a[href*="format=md"]').hidden=!!snapshot;
     $('#reportTime').textContent = `生成于 ${r.generated_at} · ${r.week_label}`;
     const s = r.summary;
@@ -1834,7 +1890,7 @@ async function renderReport(view) {
         <span>待补答案 ${c.missing} 题</span>${meter(c.practiced/c.total,'var(--primary)')}</div>`).join('')}</section>`:''}
       ${r.diagnostics?.runs?diagnosticStats(r.diagnostics):''}
       <div class="stat-grid" style="margin-top:16px">
-        <div class="stat"><div class="label">近七天录入题目</div><div class="num">${s.new_questions}<small>道</small></div><div class="delta">已录入 ${s.personal_errors} 道</div></div>
+        <div class="stat"><div class="label">近七天录入题目</div><div class="num">${s.new_questions}<small>道</small></div><div class="delta">已录入 ${s.personal_errors ?? '—'} 道</div></div>
         <div class="stat green"><div class="label">完成复习</div><div class="num">${s.reviews_done}<small>次</small></div><div class="delta">${s.reviews_done ? `自评通过率 ${pct(s.accuracy)}` : '暂无自评记录'}</div></div>
         <div class="stat amber"><div class="label">低于达标线的知识点</div><div class="num">${s.weak_count}<small>个</small></div><div class="delta">掌握度 &lt; ${pct(s.gate ?? .6)}</div></div>
         <div class="stat violet"><div class="label">计划用时</div><div class="num">${s.planned_minutes}<small>分钟</small></div><div class="delta">平均掌握度 ${s.assessed===0?'暂无记录':pct(s.mastery_avg)}</div></div>
@@ -1890,14 +1946,42 @@ async function renderReport(view) {
       </div>`;
     $$('#reportBody [data-q]').forEach((el) => el.onclick = () => openQuestion(el.dataset.q));
   };
-  $('#refreshReport').onclick = async () => { $('#savedWeeks').value=''; $('#reportBody').innerHTML = loading('重新计算…'); await draw(); toast('报告已更新'); };
+  $('#refreshReport').onclick = async (event) => {
+    const btn = event.currentTarget;
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      $('#savedWeeks').value = '';
+      $('#reportBody').innerHTML = loading('重新计算…');
+      await draw();
+      toast('报告已更新');
+    } catch (err) {
+      toast(err.message, 'err');
+      if ($('#reportBody')) $('#reportBody').innerHTML = empty('报告生成失败：' + esc(err.message));
+    } finally {
+      if (btn.isConnected) btn.disabled = false;
+    }
+  };
   await draw();
-  const history=(await api('/api/report/history')).reports;
-  const menu=$('#savedWeeks');
-  if (!menu)return;
-  menu.hidden=history.length<=1;
-  history.slice(1).forEach((r,i)=>menu.add(new Option(r.week,i+1)));
-  menu.onchange=()=>{const selected=history[menu.value];$('a[href*="format=md"]').hidden=!!selected;draw(selected?.report);};
+  if (App.routeToken !== routeToken || serial !== reportSerial) return;
+  try {
+    const history=(await api('/api/report/history')).reports;
+    if (App.routeToken !== routeToken || serial !== reportSerial) return;
+    const menu=$('#savedWeeks');
+    if (!menu)return;
+    menu.hidden=history.length<=1;
+    history.slice(1).forEach((r,i)=>menu.add(new Option(r.week,i+1)));
+    menu.onchange=()=>{
+      const selected=history[menu.value];
+      $('a[href*="format=md"]').hidden=!!selected;
+      draw(selected?.report).catch(e=>toast(e.message,'err'));
+    };
+  } catch (err) {
+    // 历史快照失败不应覆盖已经生成的本周报告。
+    const menu=$('#savedWeeks');
+    if (menu) menu.hidden = true;
+    toast('历史周报暂时无法读取：' + err.message, 'err');
+  }
 }
 
 function trendSvg(trend) {

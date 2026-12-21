@@ -1,6 +1,5 @@
 """按个人档案导入课程题、整卷作答与逐问自评。"""
 from collections import Counter
-from difflib import SequenceMatcher
 import json
 from pathlib import Path
 
@@ -72,29 +71,6 @@ def _import_demo_body(conn, body, key):
     conn.execute("INSERT INTO settings(k,v) VALUES(?, '1')", (key,))
 
 
-def _fill_demo_missing_answers(conn):
-    """把旧档案中只录入题干、没有答案的课程重复题补全。"""
-    for _, path in DEMO_FILES:
-        body = json.loads(path.read_text(encoding="utf-8"))
-        subject = body["subject"]
-        for row in conn.execute(
-            """SELECT q.id,q.stem FROM questions q
-               WHERE q.subject=? AND q.source='user' AND trim(coalesce(q.answer,''))=''
-                 AND NOT EXISTS(SELECT 1 FROM paper_items i WHERE i.qid=q.id)""",
-            (subject,),
-        ).fetchall():
-            best = max(
-                body["questions"],
-                key=lambda item: SequenceMatcher(None, row["stem"], item["stem"]).ratio(),
-            )
-            ratio = SequenceMatcher(None, row["stem"], best["stem"]).ratio()
-            if ratio >= 0.7:
-                conn.execute(
-                    "UPDATE questions SET answer=?, analysis=? WHERE id=? AND trim(coalesce(answer,''))=''",
-                    (best["answer"], best.get("analysis", ""), row["id"]),
-                )
-
-
 def _mark_demo_practiced(conn):
     """保留图形学示例的展示进度，分布式计算和自行录入的题目不自动评分。"""
     if conn.execute("SELECT 1 FROM settings WHERE k=?", (DEMO_PRACTICE_KEY,)).fetchone():
@@ -122,7 +98,6 @@ def install_demo(conn):
         if conn.execute("SELECT 1 FROM settings WHERE k=?", (key,)).fetchone():
             continue
         _import_demo_body(conn, json.loads(path.read_text(encoding="utf-8")), key)
-    _fill_demo_missing_answers(conn)
     _mark_demo_practiced(conn)
 
 
@@ -181,7 +156,8 @@ def import_course(conn, body, *, demo=False):
                       question_type="普通题", difficulty=min(.95, .25 + sum(points) / 40))
         result = entry.create_question(conn, fields, paper=detail, refresh_id=refresh_id)
         if result["duplicate"]:
-            raise ValueError(f"{paper} 第 {num} 题已有相同题干，请先核对")
+            # 同一道题已存在于个人题库（可能不在课程卷中）：保留用户原题，跳过本项。
+            continue
         if not old:
             conn.execute("INSERT INTO paper_items VALUES(?,?,?,?,?)",
                          (result["qid"], sub, paper, num, encode(detail)))

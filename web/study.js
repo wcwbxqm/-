@@ -250,6 +250,9 @@ const Study = (() => {
       b.disabled=true; b.textContent='提取中…';
       try {
         const result=await post(subject,'materials/analyze',{doc:d.id});
+        App.graph = null;
+        App.state = null;
+        await loadState();
         toast(`已提取 ${result.points.length} 个知识点（${result.engine}）`);
         if(host.isConnected) await materials(host,subject,focus);
         else toast('资料已刷新','ok');
@@ -264,6 +267,9 @@ const Study = (() => {
       b.disabled=true;
       try {
         await post(subject,'remove',{doc:d.id});
+        App.graph = null;
+        App.state = null;
+        await loadState();
         toast('已移除资料');
         if(host.isConnected) await materials(host,subject,focus);
       } catch(err){toast(err.message,'err');b.disabled=false;}

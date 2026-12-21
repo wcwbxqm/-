@@ -164,6 +164,9 @@ def init_db(db_path: Path | str | None = None, reset: bool = False, *, with_demo
     cols = {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
     if "question_type" not in cols:
         conn.execute("ALTER TABLE questions ADD COLUMN question_type TEXT DEFAULT '错题'")
+    topic_cols = {r[1] for r in conn.execute("PRAGMA table_info(course_topics)")}
+    if "owned" not in topic_cols:
+        conn.execute("ALTER TABLE course_topics ADD COLUMN owned INTEGER NOT NULL DEFAULT 0")
     for table in ("llm_families", "llm_rubrics"):
         fields = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
         if "updated" not in fields:
@@ -238,7 +241,15 @@ def _retire_high_school_samples(conn):
             if qid not in originals:
                 continue
             edited = answer and hashlib.sha256(answer.encode()).hexdigest()[:16] != originals[qid]
-            if edited or conn.execute("SELECT 1 FROM study_notes WHERE qid=?", (qid,)).fetchone():
+            used = any(conn.execute(sql, (qid,)).fetchone() for sql in (
+                "SELECT 1 FROM study_notes WHERE qid=?",
+                "SELECT 1 FROM reviews WHERE question_id=?",
+                "SELECT 1 FROM traces WHERE question_id=?",
+                "SELECT 1 FROM finished WHERE qid=?",
+                "SELECT 1 FROM diagnostic_runs WHERE qid=?",
+                "SELECT 1 FROM paper_items WHERE qid=?",
+            ))
+            if edited or used:
                 conn.execute("UPDATE questions SET source='user',question_type='普通题' WHERE id=?", (qid,))
                 continue
             for table in ("qterms", "seen", "finished"):
@@ -400,6 +411,28 @@ def get_question(conn: sqlite3.Connection, qid: str) -> dict | None:
     from .courses import metadata
     q["paper_item"] = metadata(conn, qid)
     return q
+
+
+def count_questions(
+    conn: sqlite3.Connection,
+    subject: str | None = None,
+    kp: str | None = None,
+    question_id: str | None = None,
+) -> int:
+    where, args = [], []
+    if question_id:
+        where.append("id=?")
+        args.append(question_id)
+    if subject:
+        where.append("subject=?")
+        args.append(subject)
+    if kp:
+        where.append("(kp_primary=? OR kp_tags LIKE ?)")
+        args.extend([kp, f'%"{kp}"%'])
+    sql = "SELECT COUNT(*) FROM questions"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    return int(conn.execute(sql, args).fetchone()[0])
 
 
 def list_questions(
