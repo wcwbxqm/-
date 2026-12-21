@@ -15,6 +15,7 @@ models/
 data/profiles/
 data/*.db*
 data/*.sqlite*
+data/backups/
 .env.*
 !.env.example
 *.zip
