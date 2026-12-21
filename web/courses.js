@@ -97,7 +97,7 @@ const Courses = (() => {
     };
     if(!subject){
       root.innerHTML=`<section class="panel"><h3>添加第一门课程</h3>
-        <p>选择个人课程题库文件（.course.json），或在题目录入页面添加普通题、例题和错题。</p>
+        <p>选择个人课程题库文件（.course.json），或在题目录入页面添加题目。</p>
         <p>录入后可以分卷自测、练习未做题目，或按考试日期安排复习。</p></section>`;
       return;
     }

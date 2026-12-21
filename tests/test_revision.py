@@ -434,7 +434,7 @@ class DataTest(unittest.TestCase):
         self.assertEqual(same["current"]["root"], "顺序表与数组")
         self.assertEqual(self.conn.total_changes, before)
 
-    def test_personal_report_excludes_samples(self):
+    def test_personal_report_counts_all_user_questions(self):
         from cuoti.core import report
 
         blank = report.weekly(self.conn, self.kg)
@@ -444,10 +444,10 @@ class DataTest(unittest.TestCase):
         self.conn.execute("UPDATE questions SET source='user' WHERE id='Q139'")
         self.conn.execute("UPDATE questions SET source='user',question_type='例题' WHERE id='Q140'")
         result = report.weekly(self.conn, self.kg)
-        self.assertEqual(result["summary"]["personal_errors"], 1)
-        self.assertEqual(result["type_distribution"], [dict(type="概念性错误", count=1, ratio=1.0)])
-        self.assertEqual([k["id"] for k in result["weak_points"]], ["cs_ds_array"])
-        self.assertIn("个人累计错题 | 1 |", report.to_markdown(result))
+        self.assertEqual(result["summary"]["personal_errors"], 2)
+        self.assertEqual(result["type_distribution"], [dict(type="概念性错误", count=2, ratio=1.0)])
+        self.assertEqual({k["id"] for k in result["weak_points"]}, {"cs_ds_array", "cs_ds_link"})
+        self.assertIn("个人累计题目 | 2 |", report.to_markdown(result))
 
     def test_question_review_history_is_specific(self):
         grade_review(self.conn, self.kg, "cs_ds_array", 3, "Q139")

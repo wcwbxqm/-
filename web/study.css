@@ -37,6 +37,13 @@
 .st-jump{display:block;width:100%;padding:10px 0;color:var(--txt);overflow-wrap:anywhere}
 .st-jump span{display:block;margin:2px 0}
 .st-doc .st-jump{flex:1}
+.st-doc-head{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;width:100%}
+.st-doc-head .st-tools{flex-shrink:0}
+.st-topic-list{display:flex;gap:8px;flex-wrap:wrap;width:100%;padding-top:2px}
+.st-topic{display:flex;align-items:baseline;gap:7px;max-width:100%;padding:5px 8px;border:1px solid var(--line);border-radius:7px;background:var(--surface-2);color:var(--txt);font:inherit;text-align:left;cursor:pointer}
+.st-topic:hover{border-color:var(--primary);background:var(--primary-tint)}
+.st-topic span{overflow-wrap:anywhere}
+.st-topic small{color:var(--muted);font-size:11.5px;white-space:nowrap}
 .st-error,.st-source{margin-top:10px;padding-top:0}
 .st-error summary,.st-source summary{display:flex;align-items:center;gap:14px;cursor:pointer;min-height:48px;padding:9px 0}
 .st-error summary:after,.st-source summary:after{content:"";width:7px;height:7px;border-right:1.5px solid var(--muted);border-bottom:1.5px solid var(--muted);transform:rotate(45deg);margin-right:4px;flex-shrink:0}

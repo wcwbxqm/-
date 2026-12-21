@@ -201,11 +201,6 @@ function masteryColor(m) {
   return v < .4 ? '#a54a4a' : v < (App.state?.preferences?.gate ?? .6) ? '#946426' : '#3f7a5c';
 }
 
-function typePill(t) {
-  const cls = { '概念性错误': 'red', '程序性错误': 'amber', '计算性错误': 'violet', '审题错误': 'cyan', '策略性错误': 'green', '表达性错误': '' }[t] || '';
-  return `<span class="pill ${cls}">${esc(t || '未分类')}</span>`;
-}
-
 function difficultyBars(d) {
   const n = Math.max(1, Math.min(5, Math.round(Number(d || 0) * 5)));
   return `<span class="diff" title="难度 ${Number(d || 0).toFixed(2)}">${Array.from({ length: 5 }, (_, i) => `<i class="${i < n ? 'on' : ''}"></i>`).join('')}</span>`;
@@ -457,7 +452,7 @@ async function renderDashboard(view) {
       <div class="side-main">
         <b>${esc(w.name)}</b>
         ${meter(w.mastery)}
-        <small>${w.question_count} 道错题 · 稳定性 ${w.stability} 天</small>
+        <small>${w.question_count} 道题 · 稳定性 ${w.stability} 天</small>
       </div>
       <span class="side-meta mono">${pct(w.mastery)}</span>
     </button>`).join('') : empty('暂无薄弱知识点');
@@ -498,7 +493,6 @@ async function renderDashboard(view) {
           ${taskRows ? `<div class="task-list">${taskRows}</div>` : empty(total ? '今天没有待完成的复习题' : '暂无今日复习任务')}
         </section>
 
-        ${s.study_counts?.length ? Study.summary(s) : ''}
         ${retests.length ? `<section class="panel">
           <div class="panel-head"><h3>已安排的复测</h3></div>
           <div class="diag-list">${diagRows(retests,'')}</div>
@@ -592,7 +586,6 @@ async function renderCapture(view) {
               <label>从文件导入多道题 <span class="hint">TXT / MD / DOCX / PDF</span></label>
               <input type="file" id="importFile" accept=".txt,.md,.docx,.pdf,image/*">
               <div class="row wrap" style="margin-top:8px">
-                <select id="importType" style="width:110px"><option>普通题</option><option>例题</option><option>错题</option></select>
                 <button class="btn ghost sm" id="importBtn" disabled type="button">解析文件</button>
                 <span class="hint" id="importHint"></span>
               </div>
@@ -705,10 +698,9 @@ async function renderCapture(view) {
       });
       const data = await api('/api/import', {
         method: 'POST',
-        body: { filename: f.name, data: dataUrl, subject: App.capture.subject,
-                question_type: $('#importType').value },
+        body: { filename: f.name, data: dataUrl, subject: App.capture.subject },
       });
-      openImportBatch(data.items || [], f.name, App.capture.subject, $('#importType').value);
+      openImportBatch(data.items || [], f.name, App.capture.subject);
     } catch (e) {
       toast(e.message, 'err');
     } finally {
@@ -828,12 +820,6 @@ function renderUnderstanding(data) {
         <div>${(u.formulas || []).map((f) => `<span class="chip mono">${esc(prettyMath(f))}</span>`).join('') || '<span class="tiny muted">无</span>'}</div>
       </div>
       <div class="row" style="gap:12px">
-        <div class="field" style="width:140px"><label>题目类型</label>
-          <select id="fQuestionType">${['普通题', '例题', '错题'].map((t) => `<option ${t === (u.question_type || '普通题') ? 'selected' : ''}>${t}</option>`).join('')}</select>
-        </div>
-        <div class="field" style="flex:1"><label>错因类型</label>
-          <select id="fType">${['概念性错误', '程序性错误', '计算性错误', '审题错误', '策略性错误', '表达性错误'].map((t) => `<option ${t === u.error_type ? 'selected' : ''}>${t}</option>`).join('')}</select>
-        </div>
         <div class="field" style="width:120px"><label>难度 <b class="mono" id="diffVal">${Number(u.difficulty || 0).toFixed(2)}</b></label>
           <input type="range" id="fDiff" min="0.2" max="0.95" step="0.01" value="${Number(u.difficulty || 0.5)}">
         </div>
@@ -846,12 +832,11 @@ function renderUnderstanding(data) {
         ${kps.length ? '' : '<div class="hint" style="color:var(--amber)">暂无匹配知识点；保存时系统自动补充</div>'}
         <input type="text" id="customKp" placeholder="可选，填写自定义知识点可替换上面的选择" style="margin-top:8px">
       </div>
-      <div class="field"><label>错因说明</label><textarea id="fCause">${esc(u.error_cause || '')}</textarea></div>
       <div class="field"><label>参考答案</label><input type="text" id="fAnswer" value="${esc(u.answer || '')}" placeholder="缺答案的题目暂不排入复习"></div>
       ${steps.length ? `<div class="field"><label>解题步骤</label>
         <div class="tiny" style="line-height:1.9;color:var(--txt-2)">${steps.map((s, i) => `${i + 1}. ${esc(s)}`).join('<br>')}</div></div>` : ''}
       <div class="row" style="margin-top:4px">
-        <button class="btn primary" id="saveQBtn">保存并生成溯源</button>
+        <button class="btn primary" id="saveQBtn">保存到题库</button>
 
       </div>
     </div>`;
@@ -861,14 +846,6 @@ function renderUnderstanding(data) {
     b.classList.add('on');
     $('#customSubject').style.display = b.dataset.v === '__custom' ? 'block' : 'none';
   });
-  const type = $('#fQuestionType');
-  type.onchange = () => {
-    const wrong = type.value === '错题';
-    $('#fType').closest('.field').hidden = !wrong;
-    $('#fCause').closest('.field').hidden = !wrong;
-    $('#saveQBtn').textContent = wrong ? '保存并生成溯源' : '保存到题库';
-  };
-  type.onchange();
   const diff = $('#fDiff');
   diff.oninput = () => $('#diffVal').textContent = Number(diff.value).toFixed(2);
   $$('#kpPicker .kp-opt').forEach((b) => b.onclick = () => {
@@ -903,10 +880,8 @@ async function saveQuestion(u) {
       subject,
       stem,
       formulas: u.formulas || [],
-      question_type: $('#fQuestionType').value,
+      question_type: '普通题',
       answer: $('#fAnswer').value.trim(),
-      error_type: $('#fType').value,
-      error_cause: $('#fCause').value.trim(),
       difficulty: Number($('#fDiff').value),
       kp_ids: kpIds,
       custom_kp: customKp,
@@ -925,7 +900,7 @@ async function saveQuestion(u) {
   } catch (e) {
     toast(e.message, 'err');
   } finally {
-    btn.disabled = false; $('#fQuestionType')?.onchange();
+    btn.disabled = false;
   }
 }
 
@@ -938,7 +913,6 @@ function graphLink(q, label) {
 function showSaved(res) {
   const q = res.question;
   App.reviewSubject = q.subject;
-  const t = res.trace;
   const updates = res.mastery_updates || {};
   const upRows = Object.entries(updates).map(([kp, v]) =>
     `<span class="pill ${v.after < v.before ? 'red' : 'green'}">${esc(v.name || kp)} ${pct(v.before)} → ${pct(v.after)}</span>`).join('');
@@ -946,22 +920,20 @@ function showSaved(res) {
     <div class="modal-body">
       <div class="row wrap" style="margin-bottom:8px">${upRows || '<span class="pill">掌握度无变化</span>'}</div>
       <div class="divider"></div>
-      ${q.question_type === '错题' ? `<details class="dx-reference"><summary>相关知识点与先修路径</summary>${traceChainHtml(t)}</details>` : `<p>${esc(q.question_type)}已归入「${esc(q.kp_names.join('、'))}」。</p>`}
+      <p>已归入「${esc(q.kp_names.join('、'))}」。</p>
       <div class="row wrap" style="margin-top:16px">
         <button class="btn primary" type="button" id="learnSaved">课程练习</button>
         <a class="btn ghost" href="#/review" data-nav="close">复习计划</a>
-        <button class="btn ghost" type="button" id="recordSaved">记录错问</button>
         <a class="btn ghost" href="#/questions" data-nav="close">查看题库</a>
         <button class="btn ghost" data-nav="capture">再录一题</button>
         <a class="btn ghost" data-nav="close" href="#/study">学习分析</a>
       </div>
     </div>`);
   $('#learnSaved').onclick=()=>{ closeModal(); Courses.navigate(q.subject); };
-  $('#recordSaved').onclick=()=>Study.edit(q.id).catch(e=>toast(e.message,'err'));
 }
 
 /* =========================================================
-   3. 错题库
+   3. 题库
    ========================================================= */
 async function renderQuestions(view) {
   if (!App.questions.length) {
@@ -1000,7 +972,7 @@ async function renderQuestions(view) {
       <a class="btn ghost" href="#/courses">个人题目</a>
       <a class="btn primary" href="#/capture">+ 录入题目</a>
     </div>
-    <div class="row" style="margin-bottom:10px"><span class="hint" id="qCount"></span><span class="hint">点击题目查看答案、记录错问或查找课件</span></div>
+    <div class="row" style="margin-bottom:10px"><span class="hint" id="qCount"></span><span class="hint">点击题目查看答案与关联复习路径</span></div>
     <div class="q-list" id="qList"></div>`;
 
   let serial = 0, timer;
@@ -1036,7 +1008,7 @@ async function renderQuestions(view) {
         : `<span class="pill ${mastery < gate ? 'amber' : 'green'}">${mastery < gate ? '待巩固' : '达标'}</span>`;
       return `<article class="q-row" data-id="${esc(q.id)}" tabindex="0" role="button">
         <div class="q-row-main">
-          <div><span class="q-row-id">${esc(q.id)}</span>${q.question_type && q.question_type !== '错题' ? `<span class="pill">${esc(q.question_type)}</span>` : typePill(q.error_type)}${difficultyBars(q.difficulty)}</div>
+          <div><span class="q-row-id">${esc(q.id)}</span>${difficultyBars(q.difficulty)}</div>
           <div class="q-row-stem">${esc(prettyMath(q.stem))}</div>
           <div class="q-row-sub"><span class="q-date">${fmtDate(q.created_at)}</span>${(q.kp_tags || []).length > 1 ? `<span class="hint">+${q.kp_tags.length - 1} 个关联点</span>` : ''}</div>
         </div>
@@ -1138,14 +1110,12 @@ async function openQuestion(id) {
     openModal(`${modalHead(`${q.id} · ${q.subject}`, `录入于 ${q.created_at} · ${q.ocr_engine || 'manual'}`)}
       <div class="modal-body">
         <div class="row wrap" style="margin-bottom:10px">
-          ${q.question_type && q.question_type !== '错题' ? `<span class="pill">${esc(q.question_type)}</span>` : typePill(q.error_type)}
           <span class="pill">难度 ${Number(q.difficulty).toFixed(2)}</span>
           ${(q.kp_details || []).map((k) => `<span class="chip">${esc(k.name)}</span>`).join('')}
         </div>
         <div class="structured-input">
           <div class="q-detail">${Courses.prompt(q)}</div>
           ${q.formulas && q.formulas.length ? `<div style="margin-top:10px">${q.formulas.map((f) => `<span class="chip mono">${esc(prettyMath(f))}</span>`).join('')}</div>` : ''}
-          <div id="stQuestion"></div>
           ${q.paper_item ? `<details class="dx-reference"><summary>参考答案与解题要点</summary>${Courses.solution(q)}</details>`:''}
           <details class="dx-reference"><summary>${q.paper_item?'编辑参考答案':'查看或编辑参考答案'}</summary>
           <div class="field"><label for="editedAnswer">参考答案 · ${esc(q.answer_status)}</label>
@@ -1154,10 +1124,9 @@ async function openQuestion(id) {
           </details>
           ${q.diagnostic ? `<details class="dx-reference"><summary>可选练习 · 对照题</summary><div class="dx-actions">${diagnosticLink(q)}</div></details>` : ''}
         </div>
-        <details class="dx-reference"><summary>查看图谱推测与试算</summary>
-        ${q.question_type === '错题' && q.error_cause ? `<p class="question-cause">错因说明　${esc(q.error_cause)}</p>` : ''}
-        <h4 style="margin:6px 0 2px;font-size:13px">${q.question_type === '错题' ? '薄弱点分析' : '关联复习路径'}</h4>
-        <p class="tiny muted" style="margin:0 0 6px">${q.question_type === '错题' ? '主要薄弱点' : '建议复习'} ${esc(t.root_name || '—')} · 排序权重 ${pct(t.confidence || 0)}</p>
+        <details class="dx-reference"><summary>查看关联复习路径</summary>
+        <h4 style="margin:6px 0 2px;font-size:13px">关联复习路径</h4>
+        <p class="tiny muted" style="margin:0 0 6px">建议复习 ${esc(t.root_name || '—')} · 排序权重 ${pct(t.confidence || 0)}</p>
         ${traceChainHtml(t)}
         ${simulationHtml(q)}
         </details>
@@ -1177,7 +1146,6 @@ async function openQuestion(id) {
           ${graphLink(q, '在图谱中查看')}
         </div>
       </div>`);
-    Study.attachQuestion(q);
     bindSimulation(q);
     $('#editAnswer').onclick=async()=>{
       try {
@@ -1704,7 +1672,7 @@ async function renderReview(view) {
   };
 }
 
-function openImportBatch(items, filename, subject, qtype) {
+function openImportBatch(items, filename, subject) {
   const rows = items.map((it, i) => `
     <div class="queue-item" style="align-items:flex-start">
       <label style="margin-top:4px"><input type="checkbox" class="import-check" data-i="${i}" checked></label>
@@ -1713,7 +1681,7 @@ function openImportBatch(items, filename, subject, qtype) {
         <input class="import-answer" data-i="${i}" value="${esc(it.answer || '')}" placeholder="参考答案（选填）">
       </div>
     </div>`).join('');
-  openModal(`${modalHead(`文件解析 · ${items.length} 道题`, `${esc(filename)} · ${esc(subject)} · ${esc(qtype)}`)}
+  openModal(`${modalHead(`文件解析 · ${items.length} 道题`, `${esc(filename)} · ${esc(subject)}`)}
     <div class="modal-body">
       <div class="row" style="justify-content:space-between;margin-bottom:8px">
         <label class="tiny"><input type="checkbox" id="importAll" checked> 全选</label>
@@ -1751,9 +1719,7 @@ function openImportBatch(items, filename, subject, qtype) {
             stem,
             answer: ansEl?.value.trim() || u.answer || '',
             kp_ids: kps.map((k) => k.id),
-            question_type: qtype,
-            error_type: u.error_type || '程序性错误',
-            error_cause: u.error_cause || '',
+            question_type: '普通题',
             difficulty: u.difficulty ?? 0.5,
             engine: 'file-import',
           },
@@ -1779,7 +1745,6 @@ function openTask(t) {
         ${kindPill(t.kind)}
         ${difficultyBars(t.difficulty)}
         ${t.personal || t.paper_item || t.kind==='首次练习' ? '' : `<span class="pill">掌握 ${pct(t.mastery)}</span>`}
-        ${t.error_type ? `<span class="pill">${esc(t.error_type)}</span>` : ''}
       </div>
       ${t.reason ? `<p class="pt-reason">${esc(t.reason)}</p>` : ''}
       <div class="task-stem">${Courses.prompt(t)}</div>
@@ -1869,14 +1834,14 @@ async function renderReport(view) {
         <span>待补答案 ${c.missing} 题</span>${meter(c.practiced/c.total,'var(--primary)')}</div>`).join('')}</section>`:''}
       ${r.diagnostics?.runs?diagnosticStats(r.diagnostics):''}
       <div class="stat-grid" style="margin-top:16px">
-        <div class="stat"><div class="label">近七天录入错题</div><div class="num">${s.new_questions}<small>道</small></div><div class="delta">${s.personal_errors == null ? `含样题共 ${s.total_questions} 道` : `个人累计 ${s.personal_errors} 道`}</div></div>
+        <div class="stat"><div class="label">近七天录入题目</div><div class="num">${s.new_questions}<small>道</small></div><div class="delta">已录入 ${s.personal_errors} 道</div></div>
         <div class="stat green"><div class="label">完成复习</div><div class="num">${s.reviews_done}<small>次</small></div><div class="delta">${s.reviews_done ? `自评通过率 ${pct(s.accuracy)}` : '暂无自评记录'}</div></div>
         <div class="stat amber"><div class="label">低于达标线的知识点</div><div class="num">${s.weak_count}<small>个</small></div><div class="delta">掌握度 &lt; ${pct(s.gate ?? .6)}</div></div>
         <div class="stat violet"><div class="label">计划用时</div><div class="num">${s.planned_minutes}<small>分钟</small></div><div class="delta">平均掌握度 ${s.assessed===0?'暂无记录':pct(s.mastery_avg)}</div></div>
       </div>
       <div class="grid-2">
         <div class="card">
-          <h3>${s.personal_errors == null ? '薄弱知识点' : '个人错题涉及的知识点'}</h3>
+          <h3>已录入题目涉及的知识点</h3>
 
           ${r.weak_points.length ? r.weak_points.map((w) => `
             <div class="weak-row">
@@ -1886,7 +1851,7 @@ async function renderReport(view) {
             </div>`).join('') : empty('数据不足')}
         </div>
         <div class="card">
-          <h3>${s.personal_errors == null ? '错因分布' : '个人累计错因分布'}</h3>
+          <h3>错因类型分布</h3>
 
           ${barList(r.type_distribution)}
         </div>
@@ -1917,10 +1882,10 @@ async function renderReport(view) {
           ${trendSvg(r.trend)}
         </div>
         <div class="card">
-          <h3>近七天录入错题</h3>
+          <h3>近七天录入题目</h3>
 
           ${r.error_questions.length ? r.error_questions.map((q) => `<div class="kv" data-q="${esc(q.id)}" style="cursor:pointer;border-bottom:1px dashed var(--line)">
-            <span style="flex:1">${esc(prettyMath(q.stem))}…</span><span class="pill">${esc(q.kp_name)}</span></div>`).join('') : '<div class="tiny muted">本周没有新增错题</div>'}
+            <span style="flex:1">${esc(prettyMath(q.stem))}…</span><span class="pill">${esc(q.kp_name)}</span></div>`).join('') : '<div class="tiny muted">本周没有新增题目</div>'}
         </div>
       </div>`;
     $$('#reportBody [data-q]').forEach((el) => el.onclick = () => openQuestion(el.dataset.q));

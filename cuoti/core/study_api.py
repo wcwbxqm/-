@@ -44,6 +44,8 @@ def dispatch(conn, kg, method, path, params):
             return {"text": result["text"][:4000]}
         if path == "/api/study/exam":
             return study.save_goal(conn, kg, subject, params)
+        if path == "/api/study/materials/analyze":
+            return materials.analyze(conn, kg, subject, get("doc"))
         if path == "/api/study/materials":
             return materials.upload(conn, subject, params)
         if path == "/api/study/remove":

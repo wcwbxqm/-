@@ -108,7 +108,7 @@ def create_question(conn, body, *, kg=None, index=None, paper=None, refresh_id=N
     if steps:
         analysis = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(steps))
     emb = vectorize(stem)
-    qtype = str(body.get("question_type") or "错题").strip()
+    qtype = str(body.get("question_type") or "普通题").strip()
     if qtype not in ("错题", "普通题", "例题"):
         raise ValueError()
     ocr_score = body.get("ocr_confidence")

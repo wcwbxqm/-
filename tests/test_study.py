@@ -183,6 +183,31 @@ class StudyTests(unittest.TestCase):
         materials.remove(self.c, SUBJECT, result_id)
         self.assertEqual(self.c.execute("SELECT count(*) FROM course_pages").fetchone()[0], 0)
 
+    def test_material_points_use_model_and_remove(self):
+        body = slides()
+        doc = materials.upload(self.c, SUBJECT, body)
+        outcome = {"nodes": [
+            dict(name="顺序表删除", chapter="线性表", description="删除顺序表元素后需要移动后续元素。",
+                 aliases=["删除移动"], prerequisites=[]),
+            dict(name="树的遍历", chapter="树", description="按某种次序访问树中的每个结点。",
+                 aliases=[], prerequisites=["顺序表删除"]),
+        ]}
+        with patch.object(llm, "status", return_value={"enabled": True}), \
+                patch.object(llm, "chat_json", return_value=outcome) as model:
+            result = materials.analyze(self.c, self.kg, SUBJECT, doc["id"])
+        model.assert_called_once()
+        self.assertEqual(result["engine"], "模型提取")
+        self.assertEqual({point["name"] for point in result["points"]}, {"顺序表删除", "树的遍历"})
+        catalog = materials.catalog(self.c, SUBJECT)[0]
+        self.assertEqual(len(catalog["topics"]), 2)
+        self.assertEqual(catalog["topics"][0]["engine"], "模型提取")
+        self.assertTrue(catalog["topics"][0]["pages"])
+        self.assertEqual(self.c.execute(
+            "SELECT count(*) FROM knowledge_points WHERE subject=? AND name IN ('顺序表删除','树的遍历')",
+            (SUBJECT,)).fetchone()[0], 2)
+        materials.remove(self.c, SUBJECT, doc["id"])
+        self.assertEqual(self.c.execute("SELECT count(*) FROM course_topics").fetchone()[0], 0)
+
     def test_text_and_unreadable_material(self):
         self.assertEqual(materials.extract("test.md", "第一行\n\n第二行".encode()), ("段", ["第一行", "第二行"]))
         for name in ("a.pptx", "a.ppt", "a.exe"):
@@ -231,6 +256,7 @@ class StudyHTTPTests(unittest.TestCase):
         self.assertFalse(state["recent_traces"])
         self.assertFalse(any(n["assessed"] or n["weak"] for n in call("/api/kg")["nodes"]))
         saved = call("/api/questions", dict(subject=SUBJECT, kp_ids=[ARRAY], answer="4",
+                     question_type="错题",
                      stem="顺序表共有 5 个元素，删除首元素需要移动几个元素？"), user="student")
         home = call("/api/state", user="student")
         self.assertEqual(home["recent_traces"][0]["question_id"], saved["question"]["id"])

@@ -21,6 +21,11 @@ CREATE TABLE IF NOT EXISTS course_docs(
 CREATE TABLE IF NOT EXISTS course_pages(
   doc_id INTEGER NOT NULL REFERENCES course_docs(id) ON DELETE CASCADE,
   seq INTEGER NOT NULL, content TEXT NOT NULL, PRIMARY KEY(doc_id,seq));
+CREATE TABLE IF NOT EXISTS course_topics(
+  doc_id INTEGER NOT NULL REFERENCES course_docs(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, kp_id TEXT, description TEXT NOT NULL DEFAULT '',
+  pages TEXT NOT NULL DEFAULT '[]', engine TEXT NOT NULL DEFAULT '',
+  created TEXT NOT NULL, PRIMARY KEY(doc_id,name));
 """
 
 # 旧题库把整门 408 子课程存成一个章节，仅为展示和选考范围细分，不改原图。

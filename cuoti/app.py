@@ -1011,10 +1011,9 @@ class Handler(BaseHTTPRequestHandler):
         if not items:
             return self.json({"error": "没有从文件中识别到题目"}, 400)
         subject = (body.get("subject") or "").strip()
-        qtype = str(body.get("question_type") or "错题")
         for it in items:
             it["subject"] = subject
-            it["question_type"] = qtype
+            it["question_type"] = "普通题"
         return self.json({"ok": True, "filename": filename, "count": len(items), "items": items})
 
     def create_question(self, body: dict):
