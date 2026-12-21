@@ -107,7 +107,10 @@ def main():
         f"plan={st['plan']['total']}",
     )
     check("state.llm 字段完整", "mode" in st["llm"] and "model" in st["llm"])
-    check("state 首页溯源回退", len(st["recent_traces"]) >= 1)
+    check(
+        "新档案不显示基于样题推测的个人学情",
+        not st["recent_traces"] and not st["weak_points"] and st["stats"]["avg_mastery"] is None,
+    )
 
     code, kg = get_json("/api/kg")
     check(
@@ -177,6 +180,10 @@ def main():
         str(len(saved.get("mastery_updates") or {})),
     )
 
+    code, updated = get_json("/api/state")
+    check("首页溯源来自本人错题", code == 200 and any(
+        r["question_id"] == new_id for r in updated["recent_traces"]
+    ))
     code, detail = get_json(f"/api/questions/{new_id}")
     check(
         "GET /api/questions/{id}",

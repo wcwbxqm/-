@@ -156,7 +156,9 @@ def init_db(db_path: Path | str | None = None, reset: bool = False) -> None:
             if p.exists():
                 p.unlink()
     conn = get_conn(path)
-    conn.executescript(SCHEMA)
+    from .study import SCHEMA as study_schema
+
+    conn.executescript(SCHEMA + study_schema)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
     if "question_type" not in cols:
         conn.execute("ALTER TABLE questions ADD COLUMN question_type TEXT DEFAULT '错题'")

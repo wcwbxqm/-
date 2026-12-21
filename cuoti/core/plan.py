@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 import json
 import random
 import sqlite3
@@ -293,7 +294,13 @@ def get_plan(
     else:
         if refresh and not variant:
             variant = int(datetime.now().timestamp() * 1000)
-        payload = build_plan(conn, kg, user_id, max_questions, subject, variant)
+        from .study import goal
+
+        target = goal(conn, subject)
+        if target and target["days"] >= 0:
+            payload = exam_plan(conn, kg, subject, target, user_id, today)
+        else:
+            payload = build_plan(conn, kg, user_id, max_questions, subject, variant)
         conn.execute(
             "INSERT OR REPLACE INTO plans(user_id,date,payload,created_at) VALUES(?,?,?,?)",
             (user_id, cache_key, json.dumps(payload, ensure_ascii=False), now_str()),
@@ -329,5 +336,106 @@ def get_plan(
         "kp_count": len({t["kp_id"] for t in tasks}),
         "progress": round(done / total, 3) if total else 0.0,
         "tasks": tasks,
+        "exam": payload.get("exam"),
         "generated_at": payload.get("created_at", ""),
     }
+
+
+def task_for_record(conn, kg, qid, kid, subject):
+    """从本人错题发起单独复习，题目及考点始终在服务端配对。"""
+    from .study import records
+    from .db import get_question
+
+    if not any(e["qid"] == qid and e["kp"] == kid for e in records(conn, kg, subject)):
+        raise ValueError("请从当前科目的错题开始复习")
+    q = get_question(conn, qid)
+    if not q["answer"].strip():
+        raise ValueError("请在题库中补充参考答案")
+    q["kp_primary"] = kid
+    task = _task_from(q, kg, mastery_map(conn), "错题重做", "根据本次作答自评")
+    task["done"] = bool(conn.execute(
+        "SELECT 1 FROM finished WHERE day=? AND qid=?", (now_str()[:10], qid)).fetchone())
+    task["personal"] = True
+    return task
+
+
+def exam_plan(conn, kg, subject, target, user_id, today):
+    """按当前章节和剩余时间选本人原题，一题多问只占一个时间段。"""
+    from .study import overview
+    from .db import get_question
+    import math
+
+    data = overview(conn, kg, subject)
+    topics = {v["id"]: v for v in data["topics"]}
+    m = mastery_map(conn, user_id)
+    done = [json.loads(r[0]) for r in conn.execute(
+        "SELECT payload FROM finished WHERE day=? AND subject=? ORDER BY rowid", (today, subject))]
+    completed = {t["question_id"] for t in done}
+    remaining = max(0, target["minutes"] - sum(t["minutes"] for t in done))
+    history = {r["question_id"]: r for r in conn.execute(
+        "SELECT question_id,ts,grade,interval_days FROM reviews WHERE user_id=? ORDER BY ts,id", (user_id,))}
+    choose = {}
+    missing = set()
+    for e in data["errors"]:
+        qid, kid = e["qid"], e["kp"]
+        if target["chapters"] and e["chapter"] not in target["chapters"]:
+            continue
+        if qid in completed:
+            continue
+        if not (e["answer"] or "").strip():
+            missing.add(qid)
+            continue
+        row = topics[kid]
+        last = history.get(qid)
+        # 估计记忆状态只用于排序，历史做对的题在临考前重新纳入。
+        elapsed = days_between(last["ts"], now_str()) if last else 0
+        overdue = not last or elapsed >= last["interval_days"]
+        if last and last["grade"] >= 3 and not overdue and target["days"] > 1:
+            continue
+        score = (row["misses"] > 0, overdue, min(row["errors"], 4), -(row["mastery"] if row["mastery"] is not None else .5))
+        if qid not in choose or score > choose[qid][0]:
+            choose[qid] = (score, e)
+    candidates = []
+    for qid, (score, e) in choose.items():
+        kid = e["kp"]
+        q = get_question(conn, qid)
+        q["kp_primary"] = kid
+        reason = f"第 {e['part']} 问" if e["part"].isdigit() else e["part"]
+        if reason == "整题":
+            reason = e["chapter"]
+        reason += f" · 该考点有 {topics[kid]['errors']} 道错题"
+        if topics[kid]["misses"]:
+            reason += "，近期自评有遗忘"
+        candidates.append((score, _task_from(q, kg, m, "考前复习", reason)))
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    # 仅将有独立错误记录、范围内且有题可做的先修知识点前移。
+    pending = defaultdict(list)
+    for _, t in candidates:
+        pending[t["kp_id"]].append(t)
+    order, used = [], set()
+    for _, t in candidates:
+        for pre in topics[t["kp_id"]]["path"][:-1]:
+            if pending[pre] and pending[pre][0]["question_id"] not in used:
+                before = pending[pre][0]
+                before["reason"] = "先复习这一项，再练" + t["kp_name"]
+                order.append(before)
+                used.add(before["question_id"])
+        if t["question_id"] not in used:
+            order.append(t)
+            used.add(t["question_id"])
+    demand = sum(t["minutes"] for t in order)
+    # 考前可用天数不含考试日。均摊工作量，最后一天尽量排完，时间上限始终有效。
+    days = max(1, target["days"])
+    aim = min(remaining, math.ceil(demand / days))
+    spent = 0
+    tasks = list(done)
+    for t in order:
+        if spent >= aim:
+            break
+        if spent + t["minutes"] <= remaining:
+            tasks.append(t)
+            spent += t["minutes"]
+    return {"date": today, "created_at": now_str(), "tasks": tasks,
+            "exam": {**target, "pending_minutes": demand, "missing": len(missing),
+                     "unscheduled": max(0, demand - spent),
+                     "shortage": max(0, demand - remaining - (days - 1) * target["minutes"])}}

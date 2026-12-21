@@ -1,0 +1,265 @@
+"""个人错题、课程资料、考前计划和本机接口，均使用临时档案。"""
+import base64
+import http.client
+import io
+import json
+import os
+import secrets
+import tempfile
+import threading
+import unittest
+from contextlib import closing
+from datetime import date, timedelta
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlencode
+from zipfile import ZipFile
+
+from cuoti import access, app
+from cuoti.core import db, llm, materials, study
+from cuoti.core.kg import KnowledgeGraph
+from cuoti.core.plan import get_plan, task_for_record
+from cuoti.core.scheduler import grade_review
+
+SUBJECT = "数据结构"
+ARRAY, COMPLEXITY = "cs_ds_array", "cs_ds_complexity"
+
+
+def slides():
+    # 播放顺序为 2、3、1。中间一页没有可检索文字。
+    buf = io.BytesIO()
+    with ZipFile(buf, "w") as z:
+        z.writestr("ppt/presentation.xml", '<p xmlns:r="rel"><sldIdLst>' +
+                   "".join(f'<sldId r:id="s{i}"/>' for i in (2, 3, 1)) + "</sldIdLst></p>")
+        z.writestr("ppt/_rels/presentation.xml.rels", "<Relationships>" + "".join(
+            f'<Relationship Id="s{i}" Type="rel/slide" Target="slides/slide{i}.xml"/>'
+            for i in (1, 2, 3)) + "</Relationships>")
+        for i, s in enumerate(("顺序表删除需要移动元素", "树的遍历", ""), 1):
+            z.writestr(f"ppt/slides/slide{i}.xml", f"<slide><p><r><t>{s}</t></r></p></slide>")
+    return {"name": "复习.pptx", "data": base64.b64encode(buf.getvalue()).decode()}
+
+
+class StudyTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = patch.dict(os.environ, CUOTI_SEED_HISTORY="0", LLM_API_KEY="", CUOTI_WEB_SEARCH="0")
+        env.start()
+        self.addCleanup(env.stop)
+        self.path = Path(tmp.name) / "test.db"
+        db.init_db(self.path)
+        self.c = db.get_conn(self.path)
+        self.addCleanup(self.c.close)
+        self.kg = KnowledgeGraph.load(self.c)
+
+    def note(self, qid="Q139", part="第 2 问", kp=ARRAY, **kwargs):
+        body = dict(qid=qid, part=part, kp=kp, work="1000 × 4", correction="移动 999 个")
+        body.update(kwargs)
+        return study.save_note(self.c, self.kg, SUBJECT, body)["notes"]
+
+    def overview(self):
+        data = study.overview(self.c, self.kg, SUBJECT)
+        return {n["id"]: n for n in data["topics"]}, data["errors"]
+
+    def exam(self, minutes=30, days=1, chapters=None):
+        return study.save_goal(self.c, self.kg, SUBJECT, {
+            "minutes": minutes, "deadline": (date.today() + timedelta(days=days)).isoformat(),
+            "chapters": chapters or [],
+        })
+
+    def plan(self):
+        return get_plan(self.c, self.kg, subject=SUBJECT)
+
+    def test_no_prior_and_idempotent_upgrade(self):
+        topics, errors = self.overview()
+        self.assertEqual(errors, [])
+        self.assertTrue(all(n["mastery"] is None for n in topics.values()))
+        self.note()
+        self.c.commit()
+        db.init_db(self.path)
+        self.assertEqual(len(study.notes(self.c, "Q139")), 1)
+        self.assertEqual(study.assessed(self.c), set())
+
+    def test_group_subparts_across_chapters(self):
+        self.note()
+        self.note(part="第 3 问", kp=COMPLEXITY)
+        self.note("Q039", "整题", COMPLEXITY)
+        self.note("Q139", "第 3 问", COMPLEXITY, work="O(1)")
+        topics, rows = self.overview()
+        self.assertEqual(len(rows), 3)
+        self.assertEqual({r["chapter"] for r in rows if r["kp"] == COMPLEXITY}, {"线性表", "算法基础"})
+        self.assertEqual(topics[COMPLEXITY]["errors"], 2)
+        self.assertEqual(topics[ARRAY]["errors"], 1)
+        self.assertEqual(self.note(remove=True)[0]["work"], "O(1)")
+        self.assertEqual(self.overview()[0][ARRAY]["errors"], 0)
+        self.assertEqual(self.c.execute("SELECT COUNT(*) FROM reviews").fetchone()[0], 0)
+
+    def test_user_error_replaced_by_confirmed_part(self):
+        self.c.execute("UPDATE questions SET source='user' WHERE id='Q139'")
+        self.c.execute("UPDATE questions SET source='user',question_type='例题' WHERE id='Q140'")
+        self.assertEqual([e["qid"] for e in self.overview()[1]], ["Q139"])
+        self.note(kp=COMPLEXITY)
+        self.assertEqual([e["kp"] for e in self.overview()[1]], [COMPLEXITY])
+        self.assertNotIn(ARRAY, study.assessed(self.c))
+        self.note(remove=True)
+        self.assertEqual([e["kp"] for e in self.overview()[1]], [ARRAY])
+
+    def test_prerequisite_needs_evidence(self):
+        self.assertEqual(self.overview()[0][ARRAY]["path"], [ARRAY])
+        grade_review(self.c, self.kg, COMPLEXITY, 1, "Q039")
+        topics, _ = self.overview()
+        self.assertEqual(topics[ARRAY]["path"], [COMPLEXITY, ARRAY])
+        self.assertEqual(topics[COMPLEXITY]["history"][0]["question_id"], "Q039")
+        self.c.execute("UPDATE mastery SET p_mastery=.99 WHERE kp_id=?", (COMPLEXITY,))
+        self.assertEqual(self.overview()[0][ARRAY]["path"], [ARRAY])
+
+    def test_model_needs_verbatim_evidence_and_confirmation(self):
+        body = dict(qid="Q139", work="先算 1000 × 4")
+        with patch.object(llm, "status", return_value={"enabled": True}), \
+                patch.object(llm, "chat_json") as reply:
+            reply.return_value = dict(quote="1001 × 4", reason="少减一个", kp=ARRAY)
+            self.assertTrue(study.analyze_work(self.c, self.kg, SUBJECT, body)["uncertain"])
+            reply.return_value["quote"] = "1000 × 4"
+            self.assertEqual(study.analyze_work(self.c, self.kg, SUBJECT, body)["kp"], ARRAY)
+            reply.return_value["kp"] = "shu_youli"
+            self.assertTrue(study.analyze_work(self.c, self.kg, SUBJECT, body)["uncertain"])
+        self.assertFalse(study.notes(self.c, "Q139"))
+
+    def test_exam_budget_scope_and_removal(self):
+        self.note()
+        self.note(part="第 3 问", kp=COMPLEXITY)
+        self.note("Q039", "整题", COMPLEXITY)
+        self.note("Q140", "整题", "cs_ds_link")
+        self.exam(chapters=["线性表"])
+        p = self.plan()
+        self.assertEqual(sorted(t["question_id"] for t in p["tasks"]), ["Q139", "Q140"])
+        self.exam(minutes=10)
+        p = self.plan()
+        self.assertLessEqual(p["minutes"], 10)
+        self.assertGreater(p["exam"]["shortage"], 0)
+        self.assertEqual(p["total"], 1)
+        study.save_goal(self.c, self.kg, SUBJECT, {"remove": True})
+        self.assertIsNone(self.plan()["exam"])
+
+    def test_exam_spreads_load_and_measures_same_day_work(self):
+        self.note()
+        self.note("Q039", "整题", COMPLEXITY)
+        self.note("Q140", "整题", "cs_ds_link")
+        self.exam(minutes=30, days=5)
+        self.assertEqual(self.plan()["total"], 1)
+        self.exam(minutes=30, days=0)
+        self.assertEqual(self.plan()["total"], 3)
+        self.assertEqual(self.plan()["exam"]["unscheduled"], 0)
+
+    def test_missing_answer_and_invalid_requests(self):
+        self.note()
+        self.c.execute("UPDATE questions SET answer='' WHERE id='Q139'")
+        self.exam()
+        self.assertEqual(self.plan()["exam"]["missing"], 1)
+        self.assertEqual(self.plan()["total"], 0)
+        for action in (lambda: self.note(kp="shu_youli"), lambda: self.note(work="", correction=""),
+                       lambda: self.exam(minutes=1), lambda: self.exam(days=-1),
+                       lambda: self.exam(chapters=["无关章节"]),
+                       lambda: task_for_record(self.c, self.kg, "Q139", ARRAY, SUBJECT),
+                       lambda: task_for_record(self.c, self.kg, "Q039", COMPLEXITY, SUBJECT)):
+            with self.assertRaises(ValueError):
+                action()
+
+    def test_original_page_numbers_and_subject_isolation(self):
+        body = slides()
+        result = materials.upload(self.c, SUBJECT, body)
+        self.assertEqual(result["indexed"], 2)
+        self.assertTrue(materials.upload(self.c, SUBJECT, body)["duplicate"])
+        self.assertEqual(materials.catalog(self.c, SUBJECT)[0]["total"], 3)
+        hits = materials.search(self.c, self.kg, SUBJECT, kid=ARRAY)
+        self.assertEqual([r["seq"] for r in hits["pages"]], [3])
+        result_id = result["id"]
+        page = materials.search(self.c, self.kg, SUBJECT, doc_id=result_id, seq=3)
+        self.assertIn("移动元素", page["pages"][0]["content"])
+        self.assertFalse(materials.search(self.c, self.kg, "物理", doc_id=result_id)["pages"])
+        self.assertFalse(materials.search(self.c, self.kg, SUBJECT, "不存在的短语")["pages"])
+        with self.assertRaises(ValueError):
+            materials.remove(self.c, "物理", result_id)
+        materials.remove(self.c, SUBJECT, result_id)
+        self.assertEqual(self.c.execute("SELECT count(*) FROM course_pages").fetchone()[0], 0)
+
+    def test_text_and_unreadable_material(self):
+        self.assertEqual(materials.extract("test.md", "第一行\n\n第二行".encode()), ("段", ["第一行", "第二行"]))
+        for name in ("a.pptx", "a.ppt", "a.exe"):
+            with self.assertRaises(ValueError):
+                materials.extract(name, b"unknown")
+
+
+class StudyHTTPTests(unittest.TestCase):
+    def test_personal_review_flow(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        users = {n: secrets.token_urlsafe(20) for n in ("owner", "student")}
+        for item in (patch.object(access, "_login", users), patch.object(app, "_ctx", {}),
+                     patch.object(db, "DB_PATH", root / "app.db"), patch.object(app, "DATA_DIR", root),
+                     patch.dict(os.environ, LLM_API_KEY="", CUOTI_WEB_SEARCH="0", CUOTI_SEED_HISTORY="0")):
+            item.start()
+            self.addCleanup(item.stop)
+        for account in users:
+            token = access.profile.set(account)
+            try:
+                db.init_db()
+            finally:
+                access.profile.reset(token)
+        server = access.Server(("127.0.0.1", 0), app.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def call(path, body=None, status=200, user="owner"):
+            with closing(http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=15)) as client:
+                headers = {"Content-Type": "application/json", "X-API-Key": users.get(user, "")}
+                client.request("GET" if body is None else "POST", path,
+                               None if body is None else json.dumps(body).encode(), headers)
+                response = client.getresponse()
+                result = json.loads(response.read())
+                self.assertEqual(response.status, status, (path, result.get("error")))
+                return result
+
+        query = "?" + urlencode({"subject": SUBJECT})
+        call("/api/study" + query, status=401, user="")
+        state = call("/api/state")
+        self.assertIsNone(state["stats"]["avg_mastery"])
+        self.assertFalse(state["recent_questions"])
+        self.assertFalse(state["weak_points"])
+        self.assertFalse(state["recent_traces"])
+        self.assertFalse(any(n["assessed"] or n["weak"] for n in call("/api/kg")["nodes"]))
+        saved = call("/api/questions", dict(subject=SUBJECT, kp_ids=[ARRAY], answer="4",
+                     stem="顺序表共有 5 个元素，删除首元素需要移动几个元素？"), user="student")
+        home = call("/api/state", user="student")
+        self.assertEqual(home["recent_traces"][0]["question_id"], saved["question"]["id"])
+        self.assertEqual(home["recent_questions"][0]["id"], saved["question"]["id"])
+        body = dict(qid="Q139", subject=SUBJECT, kp=COMPLEXITY, part="第 3 问", work="O(1)")
+        call("/api/study/note", body)
+        call("/api/study/note", {**body, "subject": "物理"}, status=400)
+        self.assertEqual(call("/api/questions/Q139")["notes"][0]["kp"], COMPLEXITY)
+        other = call("/api/study" + query, user="student")["errors"]
+        self.assertEqual([r["qid"] for r in other], [saved["question"]["id"]])
+        call("/api/study/materials", {**slides(), "subject": SUBJECT})
+        self.assertFalse(call("/api/study/materials" + query, user="student")["documents"])
+        self.assertEqual(call("/api/study/pages" + query + "&kp=" + ARRAY)["pages"][0]["seq"], 3)
+        call("/api/study/exam", dict(subject=SUBJECT, deadline=date.today().isoformat(), minutes=10))
+        state = call("/api/state")
+        self.assertEqual(state["study_counts"], [{"subject": SUBJECT, "total": 1}])
+        self.assertEqual(state["due_preview"][0]["kp_id"], COMPLEXITY)
+        grade = dict(kp_id=COMPLEXITY, question_id="Q139", grade=1, personal=True)
+        call("/api/review/grade", grade)
+        call("/api/review/grade", grade, status=409)
+        call("/api/study/note", {**body, "qid": "Q039", "part": "整题"})
+        plan = call("/api/review/today" + query)["plan"]
+        self.assertEqual((plan["done"], plan["total"]), (1, 1))
+        self.assertEqual(plan["done_minutes"], plan["minutes"])
+        self.assertGreater(plan["exam"]["unscheduled"], 0)
+        self.assertTrue(call("/api/study/task" + query + "&qid=Q139&kp=" + COMPLEXITY)["done"])
+        self.assertEqual(call("/api/state")["weak_points"][0]["id"], COMPLEXITY)
+        call("/api/review/grade", {**grade, "question_id": "Q141"}, status=400)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3,22 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>错因验证 · 自适应复习</title>
-<meta name="description" content="错题录入、错因验证、知识图谱与自适应复习">
+<title>错题复习</title>
+<meta name="description" content="错题归纳、课程资料与自适应复习">
 <script src="/theme.js?v=1"></script>
 <link rel="stylesheet" href="/styles.css?v=38">
 <link rel="stylesheet" href="/diagnostics.css?v=9">
 <link rel="stylesheet" href="/rubric.css?v=9">
+<link rel="stylesheet" href="/study.css?v=1">
 </head>
 <body>
 <div class="app" id="app">
   <aside class="sidebar" id="sidebar" aria-label="主导航">
     <div class="brand-row">
       <a class="brand" href="#/dashboard" aria-label="返回首页">
-        <span class="logo" aria-hidden="true">验</span>
+        <span class="logo" aria-hidden="true">习</span>
         <span class="brand-text">
-          <b>错因验证</b>
-          <small>自适应复习</small>
+          <b>错题复习</b>
+          <small>个人学习档案</small>
         </span>
       </a>
       <button class="icon-btn sidebar-toggle" id="sidebarToggle" type="button" aria-label="折叠侧栏" aria-expanded="true">
@@ -49,17 +50,13 @@
 
       <div class="nav-group">
         <span class="nav-label">分析</span>
-        <a class="nav-item" href="#/diagnostics" data-page="diagnostics" title="错因验证">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6"/><path d="M10 3v5.5L5.7 17A2.2 2.2 0 0 0 7.6 20h8.8a2.2 2.2 0 0 0 1.9-3L14 8.5V3"/><path d="m8.5 15 2.1 2.1L15 13"/></svg>
-          <span>错因验证</span>
-        </a>
         <a class="nav-item" href="#/rubrics" data-page="rubrics" title="文本评分">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h10l4 4v14H5z"/><path d="M15 3v4h4"/><path d="M8 11h8M8 15h6"/></svg>
           <span>文本评分</span>
         </a>
-        <a class="nav-item" href="#/graph" data-page="graph" title="知识图谱">
+        <a class="nav-item" href="#/study" data-page="study" title="学习分析">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="7" r="2.2"/><circle cx="12" cy="17" r="2.2"/><path d="m7.8 5.6 8.2.8M7 7.7l3.7 7.1M16.8 8.8l-3.5 6.3"/></svg>
-          <span>知识图谱</span>
+          <span>学习分析</span>
         </a>
         <a class="nav-item" href="#/report" data-page="report" title="学习报告">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
@@ -121,6 +118,7 @@
 <div class="modal-root" id="modalRoot"></div>
 <script src="/diagnostics.js?v=14"></script>
 <script src="/rubric.js?v=12"></script>
-<script src="/app.js?v=40"></script>
+<script src="/study.js?v=1"></script>
+<script src="/app.js?v=41"></script>
 </body>
 </html>

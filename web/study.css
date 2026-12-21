@@ -1,0 +1,91 @@
+/* 学习分析与课件原文，沿用全站主题。 */
+.st-page,.st-edit,.st-detail,.st-group,.st-exam,#stQuestion{min-width:0;overflow-wrap:anywhere}
+.st-page h3,.st-exam h3{font-size:16px;margin:0}
+.st-page h4,#stQuestion h4{font-size:14px;margin:0 0 10px}
+.st-page p,.st-edit p,.st-exam p{margin:7px 0 0;color:var(--txt-2);line-height:1.65}
+.st-tools,.st-toolbar,.st-tabs,.st-path,.st-exam,.st-history,.st-doc{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.st-toolbar,.st-history,.st-exam,.st-doc{justify-content:space-between}
+.st-tools .btn,.st-path .btn{max-width:100%;white-space:normal;min-height:34px;height:auto;padding-block:6px}
+.st-tools [hidden]{display:none!important}
+.st-input{background:var(--surface);color:var(--txt);border:1px solid var(--line-strong);border-radius:8px;padding:8px 12px;min-width:0;max-width:100%;font:inherit}
+.st-edit .st-input{width:100%}
+.st-page>.st-toolbar select{min-width:165px;font-weight:550}
+.st-tabs{gap:24px;flex-wrap:nowrap;margin:16px 0 20px;border-bottom:1px solid var(--line)}
+.st-tabs button,.st-jump,.st-columns{color:var(--txt-2);background:none;border:0;text-align:left;font:inherit;min-width:0}
+.st-tabs button{color:var(--muted);white-space:nowrap;padding:9px 2px 12px;border-bottom:2px solid transparent}
+.st-tabs button[aria-pressed=true]{color:var(--primary-strong);border-color:var(--primary);font-weight:600}
+.st-layout,.st-split{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(305px,1fr);gap:20px;align-items:start}
+.st-split{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.st-sheet{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-lg);min-width:0}
+#stMain>.st-toolbar{margin:0 0 14px}
+.st-columns{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(78px,.8fr) 50px 72px;align-items:center;width:100%;gap:14px;padding:12px 18px;font-size:14px;border-bottom:1px solid var(--line)}
+.st-columns span:nth-child(n+3){text-align:right}
+.st-columns .meter{margin-top:4px;height:4px;max-width:88px}
+.st-thead,.st-history,.st-sub,.st-line+span,.st-jump span,.st-error summary>span:first-child,.st-exam p{font-size:13px;color:var(--muted);font-weight:400}
+.st-chapter{font-size:13px;padding:9px 18px;background:var(--surface-2);color:var(--txt-2);font-weight:600}
+.st-matrix{overflow:hidden;font-variant-numeric:tabular-nums}
+.st-point:last-child{border:0}
+.st-point:hover,.st-jump:hover{background:var(--primary-tint)}
+.st-point[aria-pressed=true]{background:var(--primary-soft);color:var(--primary-strong);box-shadow:inset 3px 0 var(--primary)}
+.st-detail,.st-group{padding:18px 20px}
+.st-detail>section,.st-doc,.st-source,.st-error{border-top:1px solid var(--line);margin-top:16px;padding-top:14px}
+.st-detail>.st-tools,.st-answer>.st-tools,.st-group,.st-detail .st-path{margin-top:14px}
+.st-files form.st-tools{margin:0}
+.st-files input{flex:1}
+.st-history{margin:6px 0;gap:6px}
+.st-status{color:var(--primary);font-weight:600}
+.st-jump{display:block;width:100%;padding:10px 0;color:var(--txt);overflow-wrap:anywhere}
+.st-jump span{display:block;margin:2px 0}
+.st-doc .st-jump{flex:1}
+.st-error,.st-source{margin-top:10px;padding-top:0}
+.st-error summary,.st-source summary{display:flex;align-items:center;gap:14px;cursor:pointer;min-height:48px;padding:9px 0}
+.st-error summary:after,.st-source summary:after{content:"";width:7px;height:7px;border-right:1.5px solid var(--muted);border-bottom:1.5px solid var(--muted);transform:rotate(45deg);margin-right:4px;flex-shrink:0}
+.st-error[open] summary:after,.st-source[open] summary:after{transform:rotate(225deg)}
+.st-error summary:hover,.st-source summary:hover{color:var(--primary)}
+.st-line{flex:1;min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.st-answer,.st-advice,.st-page-text,.st-stem,.st-exam{padding:14px 16px;background:var(--primary-tint);border-radius:9px;line-height:1.75}
+.st-answer>div:not(.st-tools),.st-page-text,.st-stem,.st-ref p{white-space:pre-wrap;overflow-wrap:anywhere}
+.st-answer p{margin:0 0 12px}
+.st-answer b{color:var(--primary);display:inline-block;min-width:82px}
+.st-page-text{max-height:400px;overflow:auto}
+.st-advice blockquote{border-left:3px solid var(--primary);margin:8px 0;padding-left:12px}
+.st-advice button{margin-top:8px}
+#stAdvice:empty{display:none}
+.st-source summary{display:grid;grid-template-columns:minmax(0,1fr) 10px;gap:4px 12px}
+.st-source summary span{color:var(--txt-2);font-size:13.5px;grid-column:1}
+.st-source summary:after{grid-row:1/3;grid-column:2}
+.st-ref summary{color:var(--primary);cursor:pointer;padding:6px 0}
+.st-chapters{border:1px solid var(--line);border-radius:8px;padding:12px;display:flex;gap:12px 18px;flex-wrap:wrap;min-width:0}
+.st-chapters label{display:flex;align-items:center;gap:5px}
+.st-chapters input{accent-color:var(--primary)}
+.st-exam{margin-bottom:16px;background:var(--surface);border:1px solid var(--line)}
+#stQuestion{margin:15px 0}
+#stQuestion .st-tools{margin-bottom:8px}
+#stQuestionHits:not(:empty){margin-top:15px}
+.st-doc{padding-top:4px;margin-top:6px}
+.st-detail>.st-tools{flex-wrap:wrap}
+@media(min-width:1121px){
+  .st-matrix{max-height:72vh;overflow-y:auto}
+  .st-thead{position:sticky;top:0;background:var(--surface);z-index:1}
+}
+@media(max-width:1120px){
+  .st-layout{grid-template-columns:minmax(0,1fr);gap:14px}
+  .st-matrix{max-height:350px;overflow:auto}
+  #stDetail{scroll-margin-top:76px}
+  .st-files .st-detail:last-child{grid-row:1}
+}
+@media(max-width:640px){
+  .st-split{grid-template-columns:1fr}
+  .st-columns{grid-template-columns:minmax(0,1fr) 64px 33px 54px;font-size:12.5px;gap:7px;padding:12px 10px}
+  .st-chapter{padding:8px 10px}
+  .st-tabs{gap:14px;font-size:13px;overflow-x:auto}
+  .st-tabs button{padding-inline:0}
+  .st-detail,.st-group{padding:14px}
+  .st-error summary{display:grid;grid-template-columns:minmax(0,1fr) auto 12px;gap:6px}
+  .st-error summary:after{grid-row:1/3;grid-column:3}
+  .st-error .st-line{grid-row:2;grid-column:1/3}
+  .st-answer b{display:block;margin-top:8px}
+  .st-page .btn,.st-edit .btn,.st-menu button{min-height:38px}
+  .st-menu{flex-wrap:wrap}
+  .st-edit input,.st-edit textarea{max-width:100%}
+}

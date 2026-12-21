@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlparse
 from . import access, ai_api
 from . import bench as bench_mod
 from .core import diagnostics, family_llm, importer, llm, ocr, personal, quality, report, rubric_llm, webkb
+from .core import study, study_api
 from .core.config import DATA_DIR, DEMO_DIR, WEB_DIR
 from .core.counterexamples import Invalid, from_question
 from .core.db import (
@@ -34,7 +35,7 @@ from .core.db import (
 )
 from .core.embed import pack, vectorize
 from .core.kg import KnowledgeGraph
-from .core.plan import get_plan
+from .core.plan import get_plan, task_for_record
 from .core.retrieve import HybridIndex
 from .core.scheduler import due_items, grade_review, readiness
 from .core.text import normalize, split_stem
@@ -111,15 +112,20 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
     ).fetchone()
     par = personal.parameters(conn)
     gate = par["gate"]
-    weak = [m for m in m_map.values() if float(m["p_mastery"]) < gate]
+    observed = study.assessed(conn)
+    known = [m for k, m in m_map.items() if k in observed]
+    weak = [m for m in known if float(m["p_mastery"]) < gate]
     week = conn.execute(
         "SELECT COUNT(*) AS n, SUM(correct) AS ok FROM reviews WHERE user_id=? "
         "AND ts >= datetime('now','localtime','start of day','-6 days')",
         (USER_ID,),
     ).fetchone()
     plans = _plans_by_subject(conn, kg)
-    plan = _merge_plans(plans)
-    recent = list_questions(conn, limit=5)
+    exams = {s: p for s, p in plans.items() if p.get("exam")}
+    plan = _merge_plans(exams or plans)
+    recent = [dict(r) for r in conn.execute(
+        "SELECT id,subject,stem,kp_primary,created_at FROM questions WHERE source='user' "
+        "ORDER BY created_at DESC,rowid DESC LIMIT 5")]
     for q in recent:
         q["kp_name"] = kg.name(q["kp_primary"])
 
@@ -153,8 +159,12 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
         d = d.fromordinal(d.toordinal() - 1)
 
     q_count = {
-        r["kp_primary"]: r["n"]
-        for r in conn.execute("SELECT kp_primary, COUNT(*) AS n FROM questions GROUP BY kp_primary")
+        r["kp"]: r["n"]
+        for r in conn.execute("""
+            SELECT COALESCE(n.kp,q.kp_primary) AS kp, COUNT(DISTINCT q.id) AS n
+            FROM questions q LEFT JOIN study_notes n ON n.qid=q.id
+            WHERE n.qid IS NOT NULL OR (q.source='user' AND q.question_type='错题')
+            GROUP BY COALESCE(n.kp,q.kp_primary)""")
     }
 
     return {
@@ -169,7 +179,7 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
             "sample_questions": int(stats_row["samples"] or 0),
             "kps": len(kg.nodes),
             "edges": sum(len(v) for v in kg.children.values()),
-            "avg_mastery": round(sum(float(m["p_mastery"]) for m in m_map.values()) / max(len(m_map), 1), 3),
+            "avg_mastery": round(sum(m["p_mastery"] for m in known) / len(known), 3) if known else None,
             "weak_count": len(weak),
             "due_today": int(plan["remaining"]),
             "week_reviews": week_n,
@@ -177,7 +187,12 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
             "streak": streak,
             "avg_difficulty": round(float(stats_row["d"] or 0.5), 3),
         },
-        "due_preview": plan["tasks"][:4],
+        "due_preview": [task for task in plan["tasks"] if not task["done"]][:4],
+        "exams": [p["exam"] for p in exams.values()],
+        "study_counts": [dict(r) for r in conn.execute(
+            "SELECT q.subject,count(DISTINCT q.id) AS total FROM questions q "
+            "LEFT JOIN study_notes n ON n.qid=q.id WHERE n.qid IS NOT NULL "
+            "OR (q.source='user' AND q.question_type='错题') GROUP BY q.subject ORDER BY total DESC")],
         "subjects": _subject_names(kg),
         "preferences": get_preferences(conn),
         "plan": {
@@ -221,6 +236,7 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
         "weak_points": [
             {
                 "id": m["kp_id"],
+                "subject": kg.node(m["kp_id"])["subject"],
                 "name": kg.name(m["kp_id"]),
                 "mastery": round(float(m["p_mastery"]), 3),
                 "stability": round(float(m["stability"]), 1),
@@ -254,7 +270,7 @@ def _recent_traces(conn, kg: KnowledgeGraph, weak: list[dict] | None = None) -> 
                     "confidence": round(float(r["confidence"]), 3),
                 }
             )
-    # 新库尚无历史溯源时，实时计算最薄弱知识点的溯源链用于首页展示。
+    # 仅在已有本人作答依据、但尚无历史溯源时计算候选路径。
     # 优先展示「根因在上游」的案例，更能说明溯源价值。
     if not out and weak:
         fallback = []
@@ -284,6 +300,7 @@ def _recent_traces(conn, kg: KnowledgeGraph, weak: list[dict] | None = None) -> 
 
 
 def build_graph(conn, kg: KnowledgeGraph) -> dict:
+    observed = study.assessed(conn)
     gate = get_preferences(conn)["gate"]
     m_map = mastery_map(conn)
     q_count = {
@@ -303,7 +320,8 @@ def build_graph(conn, kg: KnowledgeGraph) -> dict:
                 "chapter": node["chapter"],
                 "mastery": round(p, 3),
                 "stability": round(float(m.get("stability", 1.0)), 1),
-                "weak": p < gate,
+                "assessed": nid in observed,
+                "weak": nid in observed and p < gate,
                 "question_count": int(q_count.get(nid, 0)),
                 "prereq_count": len(kg.direct_prereqs(nid)),
                 "descendant_count": len(kg.descendants(nid, 2)),
@@ -343,6 +361,7 @@ def build_question_detail(
         save=save_trace and q["question_type"] == "错题",
     )
     q["trace"] = t
+    q["notes"] = study.notes(conn, qid)
     q["diagnostic"] = from_question(q)
     if q["diagnostic"]:
         last = conn.execute("SELECT id FROM diagnostic_runs WHERE qid=? ORDER BY rowid DESC LIMIT 1",
@@ -464,11 +483,14 @@ class Handler(BaseHTTPRequestHandler):
                 return access.logout(self)
             body = {}
             if post:
-                large = path in {"/api/capture", "/api/import"}
+                large = path in {"/api/capture", "/api/import", "/api/study/materials", "/api/study/ocr"}
                 body = access.read_body(self, 28 * 1024**2 if large else 64000)
                 if large and not (0 < len(body.get("subject", "").strip()) <= 40):
                     return self.json({"error": "请先选择科目"}, 400)
             with access.account_lock():
+                if path == "/api/study" or path.startswith("/api/study/"):
+                    params = body if post else {k: v[0] for k, v in parse_qs(url.query).items()}
+                    return self.study_request(path, params)
                 if post:
                     return self.handle_api_post(path, body)
                 if path.startswith("/uploads/"):
@@ -485,6 +507,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"error": "请求处理失败，请检查服务与文件格式"}, 500)
 
     do_GET = do_POST = route
+
+    def study_request(self, path, params):
+        conn = get_conn()
+        try:
+            kg, _ = get_ctx(conn)
+            with conn:
+                result = study_api.dispatch(conn, kg, self.command, path, params)
+            return self.json(result)
+        except ValueError as exc:
+            return self.json({"error": str(exc)[:140] or "请检查输入"}, 400)
+        finally:
+            conn.close()
 
     def serve_static(self, path: str):
         rel = "index.html" if path in ("/", "") else path.lstrip("/")
@@ -1150,12 +1184,16 @@ class Handler(BaseHTTPRequestHandler):
             ).fetchone()
             tasks = json.loads(row[0])["tasks"] if row else []
             task = next((t for t in tasks if t["question_id"] == qid and t["kp_id"] == kp_id), None)
+            if not task and body.get("personal") is True:
+                task = task_for_record(conn, kg, qid, kp_id, sub)
             if not task:
                 return self.json({"error": "请刷新今日计划"}, 409)
             conn.execute(
                 "INSERT INTO finished VALUES(?,?,?,?)", (day, qid, sub, json.dumps(task, ensure_ascii=False))
             )
             result = grade_review(conn, kg, kp_id, grade, qid)
+            if body.get("personal") is True:
+                study.clear_plan(conn, sub)
             conn.commit()
             return self.json({"ok": True, "result": result, "readiness": readiness(conn, kg, kp_id)})
         finally:
