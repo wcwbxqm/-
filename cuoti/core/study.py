@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS course_topics(
   doc_id INTEGER NOT NULL REFERENCES course_docs(id) ON DELETE CASCADE,
   name TEXT NOT NULL, kp_id TEXT, description TEXT NOT NULL DEFAULT '',
   pages TEXT NOT NULL DEFAULT '[]', engine TEXT NOT NULL DEFAULT '',
+  evidence TEXT NOT NULL DEFAULT '', confidence REAL,
   owned INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL, PRIMARY KEY(doc_id,name));
 """
 

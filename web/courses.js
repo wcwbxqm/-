@@ -68,7 +68,7 @@ const Courses = (() => {
     if(token!==revision || App.page!=='courses')return;
     view.innerHTML=`<div class="co-wrap">
       <div class="st-toolbar">
-        ${subject?`<select class="st-input" id="coSubject" aria-label="课程">${subjects.map(s=>option(s,subject)).join('')}</select>`:'<h3>个人题库</h3>'}
+        ${subject?`<select class="st-input" id="coSubject" aria-label="课程">${subjects.map(s=>option(s,subject)).join('')}</select>`:'<h3>课程练习</h3>'}
         <div class="st-tools">
           <a class="btn ghost sm" href="#/capture">录入题目</a>
           <input id="coFile" type="file" accept=".json" hidden>
@@ -86,7 +86,7 @@ const Courses = (() => {
         if(f.size>8*1024*1024)throw Error('请选择 8 MB 以内的课程 JSON 文件');
         const body=JSON.parse((await f.text()).replace(/^\uFEFF/,''));
         if(body?.format!=='course-v1'||!Array.isArray(body.questions))throw Error('请使用 course-v1 格式的课程题库文件');
-        if(!confirm('将《'+body.subject+'》的 '+body.questions.length+' 道题导入当前个人题库？已有题目不会覆盖。'))return;
+        if(!confirm('将《'+body.subject+'》的 '+body.questions.length+' 道题导入课程题库？已有题目不会覆盖。'))return;
         upload.disabled=true;
         const result=await post('import-course',body);
         App.state=App.graph=null;App.questions=[];
@@ -97,7 +97,7 @@ const Courses = (() => {
     };
     if(!subject){
       root.innerHTML=`<section class="panel"><h3>添加第一门课程</h3>
-        <p>选择个人课程题库文件（.course.json），或在题目录入页面添加题目。</p>
+        <p>选择课程题库文件（.course.json），或在题目录入页面添加题目。</p>
         <p>录入后可以分卷自测、练习未做题目，或按考试日期安排复习。</p></section>`;
       return;
     }
@@ -124,7 +124,7 @@ const Courses = (() => {
       </div>
       <div class="co-filter">
         ${papers.length?`<select class="st-input" aria-label="试卷" id="coPaper"><option value="">全部试卷</option>${papers.map(p=>option(p,ui.paper)).join('')}</select>`:''}
-        <input type="search" class="st-input" id="coSearch" value="${esc(ui.search)}" placeholder="搜索题目、考点或题型" aria-label="搜索个人题目">
+        <input type="search" class="st-input" id="coSearch" value="${esc(ui.search)}" placeholder="搜索题目、考点或题型" aria-label="搜索课程题目">
       </div>
       <div class="st-tools" id="coStatus"></div><div id="coList"></div></section>
       ${data.results.length?`<details class="panel co-recent"><summary>近期自测记录</summary>${data.results.map(r=>`

@@ -224,6 +224,31 @@ class StudyTests(unittest.TestCase):
             "SELECT count(*) FROM knowledge_points WHERE subject=? AND name IN ('顺序表删除','树的遍历')",
             (SUBJECT,)).fetchone()[0], 0)
 
+    def test_material_model_extracts_more_than_eight_points(self):
+        names = [f"模型概念{i:02d}" for i in range(1, 13)]
+        text = "；".join(f"{name}是课件中需要掌握的概念" for name in names)
+        doc = materials.upload(self.c, SUBJECT, {
+            "name": "多知识点.md",
+            "data": base64.b64encode(text.encode()).decode(),
+        })
+        outcome = {"nodes": [
+            {"name": name, "chapter": "综合", "description": f"{name}的定义与用法。",
+             "aliases": [], "prerequisites": [], "pages": [1],
+             "evidence": f"{name}是课件中需要掌握的概念", "confidence": 0.9}
+            for name in names
+        ]}
+        with patch.object(llm, "status", return_value={"enabled": True}), \
+                patch.object(llm, "chat_json", return_value=outcome) as model:
+            result = materials.analyze(self.c, self.kg, SUBJECT, doc["id"])
+        model.assert_called_once()
+        self.assertEqual(len(result["points"]), 12)
+        self.assertEqual(result["points"][0]["confidence"], 0.9)
+        self.assertTrue(result["points"][0]["evidence"])
+        catalog = materials.catalog(self.c, SUBJECT)[0]
+        self.assertEqual(len(catalog["topics"]), 12)
+        self.assertTrue(catalog["topics"][0]["pages"])
+        materials.remove(self.c, SUBJECT, doc["id"])
+
     def test_material_model_failure_falls_back(self):
         doc = materials.upload(self.c, SUBJECT, slides())
         with patch.object(llm, "status", return_value={"enabled": True}), \

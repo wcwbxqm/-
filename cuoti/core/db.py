@@ -166,6 +166,10 @@ def init_db(db_path: Path | str | None = None, reset: bool = False, *, with_demo
     topic_cols = {r[1] for r in conn.execute("PRAGMA table_info(course_topics)")}
     if "owned" not in topic_cols:
         conn.execute("ALTER TABLE course_topics ADD COLUMN owned INTEGER NOT NULL DEFAULT 0")
+    if "evidence" not in topic_cols:
+        conn.execute("ALTER TABLE course_topics ADD COLUMN evidence TEXT NOT NULL DEFAULT ''")
+    if "confidence" not in topic_cols:
+        conn.execute("ALTER TABLE course_topics ADD COLUMN confidence REAL")
     for table in ("llm_families", "llm_rubrics"):
         fields = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
         if "updated" not in fields:

@@ -477,7 +477,7 @@ async function renderDashboard(view) {
       <div>
         <span class="eyebrow">${esc(s.today || todayStr())}</span>
         <h1>${total ? (remain ? `今天还有 ${remain} 项复习` : '今天的复习已完成') : '今天还没有复习安排'}</h1>
-        <p>${total ? `${s.exams?.length ? esc(s.exams.map(g=>g.subject).join("、"))+" · 考前计划 · " : ""}剩余约 ${Math.max(0, plan.minutes - plan.done_minutes)} 分钟` : (s.exams?.length?'当前考试范围内暂无可安排的个人题目。':'可先录入课程题目。')}</p>
+        <p>${total ? `${s.exams?.length ? esc(s.exams.map(g=>g.subject).join("、"))+" · 考前计划 · " : ""}剩余约 ${Math.max(0, plan.minutes - plan.done_minutes)} 分钟` : (s.exams?.length?'当前考试范围内暂无可安排的课程题目。':'可先录入课程题目。')}</p>
       </div>
       <div class="dash-head-actions">
         <a class="btn ghost" href="#/courses">课程练习</a>
@@ -985,7 +985,6 @@ async function renderQuestions(view) {
         <option value="difficulty" ${App.filters.sort === 'difficulty' ? 'selected' : ''}>难度高到低</option>
         <option value="kp" ${App.filters.sort === 'kp' ? 'selected' : ''}>按知识点</option>
       </select>
-      <a class="btn ghost" href="#/courses">个人题目</a>
       <a class="btn primary" href="#/capture">+ 录入题目</a>
     </div>
     <div class="row" style="margin-bottom:10px"><span class="hint" id="qCount"></span><span class="hint">点击题目查看答案与关联复习路径</span></div>
@@ -1619,7 +1618,7 @@ async function renderReview(view) {
               <button class="btn sm ${t.done ? 'ghost' : 'primary'}" data-start>${t.done ? '再看一遍' : '开始'}</button>
             </div>
           </div>`;
-        }).join('') : empty(plan.exam?'当前范围内没有待练习的个人题目，请检查章节和参考答案。':'暂无今日任务')}
+        }).join('') : empty(plan.exam?'当前范围内没有待练习的课程题目，请检查章节和参考答案。':'暂无今日任务')}
       </div>
     </div>
 

@@ -64,10 +64,13 @@ class Node(Strict):
     chapter: Name
     prerequisites: list[Name] = Field(default_factory=list, max_length=6)
     aliases: list[Name] = Field(default_factory=list, max_length=6)
+    pages: list[int | str] = Field(default_factory=list, max_length=64)
+    evidence: str = Field(default="", max_length=800)
+    confidence: float = Field(default=0.5, ge=0, le=1)
 
 
 class Outline(Strict):
-    nodes: list[Node] = Field(min_length=1, max_length=10)
+    nodes: list[Node] = Field(min_length=1, max_length=30)
 
 
 def canonical(s):

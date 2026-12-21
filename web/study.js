@@ -213,8 +213,8 @@ const Study = (() => {
               <button class="btn ghost sm" type="button" data-remove="${i}">移除</button>
             </div>
           </div>
-          ${(d.topics || []).length ? `<div class="st-topic-list">${d.topics.map(t=>`<button class="st-topic" type="button" data-topic="${esc(t.name)}" title="${esc(t.description || '')}">
-            <span>${esc(t.name)}</span><small>${t.pages?.length ? '第 '+t.pages.join('、')+' '+esc(d.unit) : '文字位置待核对'} · ${esc(t.engine || '知识点')}</small>
+          ${(d.topics || []).length ? `<div class="st-topic-list">${d.topics.map(t=>`<button class="st-topic" type="button" data-topic="${esc(t.name)}" title="${esc([t.description || '', t.confidence != null ? '置信度 ' + Math.round(t.confidence * 100) + '%' : '', t.evidence ? '原文依据：' + t.evidence : ''].filter(Boolean).join(' · '))}">
+            <span>${esc(t.name)}</span><small>${t.pages?.length ? '第 '+t.pages.join('、')+' '+esc(d.unit) : '文字位置待核对'} · ${esc(t.engine || '知识点')}${t.confidence != null ? ' · '+Math.round(t.confidence*100)+'%' : ''}</small>
           </button>`).join('')}</div>` : ''}
         </div>`).join('')}
       </section></div>`;
@@ -314,7 +314,7 @@ const Study = (() => {
         <fieldset class="st-chapters"><legend>考试范围（章节或试卷）</legend>
           ${chapters.map(c=>`<label><input type="checkbox" value="${esc(c)}" ${!goal?.chapters.length||goal.chapters.includes(c)?'checked':''}>${esc(c)}（${sizes.get(c)||0} 题）</label>`).join('')}
         </fieldset>
-        <p>考前按所选章节安排个人题目，已完成的题目保留并计入当天用时。考试结束后恢复日常计划。</p>
+        <p>考前按所选章节安排课程题目，已完成的题目保留并计入当天用时。考试结束后恢复日常计划。</p>
         <div class="st-tools"><button type="submit" class="btn primary">保存并查看计划</button>
           ${goal ? btn('cancel','恢复日常计划') : ''}</div>
       </form>`);
@@ -346,7 +346,7 @@ const Study = (() => {
     return `<div class="st-exam">
       <div><h3>${g ? (g.days?'距考试 '+g.days+' 天':'今天考试') : '考前复习'}</h3>
       <p>${g ? esc(g.deadline)+' · 每天 '+g.minutes+' 分钟 · '+esc(g.chapters.join('、')||'全部章节') :
-        '按考试范围和每天可用时间安排个人题目。'}</p>
+        '按考试范围和每天可用时间安排课程题目。'}</p>
       ${g?`<p>今天还需 ${left} 分钟${g.unscheduled ? '，其余题目约需 '+g.unscheduled+' 分钟' : ''}。${g.shortage?'预计还差 '+g.shortage+' 分钟，可调整时间或范围。':''}
         ${g.missing?'另有 '+g.missing+' 道题缺少答案。':''}</p>`:''}</div>
       <div class="st-tools">${btn('exam',g?'调整计划':'设置考试计划')}${btn('groups','课程练习')}</div>
