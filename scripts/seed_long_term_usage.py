@@ -61,11 +61,8 @@ def update_created_dates(conn, start: date, today: date):
 
 def set_initial_mastery(conn, kg, has_question: set[str]):
     for kid in kg.nodes:
-        prev = conn.execute(
-            "SELECT p_mastery FROM mastery WHERE user_id=? AND kp_id=?", (db.USER_ID, kid)
-        ).fetchone()
         prior = seed_kg.MASTERY_SEED.get(kid)
-        p = prior[0] if prior else (prev[0] if prev else (0.55 if kid in has_question else 0.66))
+        p = prior[0] if prior else (0.55 if kid in has_question else 0.66)
         conn.execute(
             "INSERT OR REPLACE INTO mastery(user_id,kp_id,p_mastery,stability,difficulty,"
             "last_review,next_review,reps,lapses) VALUES(?,?,?,?,?,?,?,?,?)",
