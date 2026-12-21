@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 from . import access, ai_api
 from . import bench as bench_mod
 from .core import diagnostics, family_llm, importer, llm, ocr, personal, quality, report, rubric_llm, webkb
-from .core import study, study_api, courses
+from .core import study, study_api, courses, entry
 from .core.config import DATA_DIR, DEMO_DIR, WEB_DIR
 from .core.counterexamples import Invalid, from_question
 from .core.db import (
@@ -33,13 +33,12 @@ from .core.db import (
     retrievability,
     save_preferences,
 )
-from .core.embed import pack, vectorize
 from .core.kg import KnowledgeGraph
 from .core.plan import get_plan, task_for_record
 from .core.retrieve import HybridIndex
 from .core.scheduler import due_items, grade_review, readiness
-from .core.text import normalize, split_stem
-from .core.trace import apply_error_evidence, infer, simulate, simulation_options
+from .core.text import normalize
+from .core.trace import infer, simulate, simulation_options
 
 _ctx = {}
 
@@ -382,13 +381,6 @@ def build_question_detail(
     q["similar"] = index.search_questions(conn, q["stem"], 4, tags, q["subject"], exclude=qid)
     q["answer_status"] = quality.check_answer(q["stem"], q["answer"])
     return q
-
-
-def _next_qid(conn) -> str:
-    last = conn.execute(
-        "SELECT MAX(CAST(substr(id,2) AS INTEGER)) FROM questions WHERE id LIKE 'Q%'"
-    ).fetchone()[0]
-    return f"Q{(last or 0) + 1:03d}"
 
 
 def _save_image(data):
@@ -1026,134 +1018,22 @@ class Handler(BaseHTTPRequestHandler):
         return self.json({"ok": True, "filename": filename, "count": len(items), "items": items})
 
     def create_question(self, body: dict):
-        stem = normalize(body.get("stem") or "")
-        if not stem:
-            return self.json({"error": "题干不能为空"}, 400)
         conn = get_conn()
         try:
             kg, index = get_ctx(conn)
-            subject = (body.get("subject") or "").strip()
-            custom_kp = (body.get("custom_kp") or "").strip()
-            if not 0 < len(subject) <= 40 or len(stem) > 6000 or len(custom_kp) > 64:
-                raise ValueError()
             conn.execute("BEGIN IMMEDIATE")
-            match = quality.exact(conn, subject, stem)
-            if match:
-                q = build_question_detail(conn, kg, index, match["id"])
-                return self.json(
-                    {"ok": True, "duplicate": True, "question": q, "trace": q["trace"], "mastery_updates": {}}
-                )
-            qid = _next_qid(conn)
-            kp_ids = list(dict.fromkeys(body.get("kp_ids") or []))
-            auto_created = False
-            if len(kp_ids) > 6 or any(not isinstance(k, str) for k in kp_ids):
-                raise ValueError()
-            if any(k.startswith("draft_") for k in kp_ids):
-                try:
-                    kp_ids = webkb.resolve_drafts(conn, subject, kp_ids)
-                except ValueError:
-                    return self.json({"error": "候选知识点已失效，请重新识别"}, 400)
-                kg = KnowledgeGraph.load(conn)
-                auto_created = True
-            if any(not kg.has(k) or kg.node(k)["subject"] != subject for k in kp_ids):
-                return self.json({"error": "知识点须属于当前科目，最多选择六个"}, 400)
-            if custom_kp:
-                kid = webkb.insert_node(conn, subject, custom_kp)
-                kg = KnowledgeGraph.load(conn)
-                kp_ids = list(dict.fromkeys([kid, *kp_ids]))[:6]
-            if not kp_ids:
-                kp_ids = [c["id"] for c in index.search_kps(stem, 1, subject=subject)]
-            if not kp_ids:
-                auto = webkb.auto_supplement(conn, kg, subject, stem)
-                if auto:
-                    kp_ids = [c["id"] for c in auto]
-                    kg = KnowledgeGraph.load(conn)
-                    auto_created = True
-            if not kp_ids:
-                return self.json({"error": "未能关联知识点，自动补充失败，请稍后重试"}, 400)
-            primary = kp_ids[0]
-            plain, formulas = split_stem(stem)
-            if body.get("formulas"):
-                formulas = body["formulas"]
-            answer = str(body.get("answer") or "").strip()
-            if not answer:
-                from .core.question_gen import answer_question
-
-                answer = answer_question(conn, kg, primary, stem)
-            if len(answer) > 1800 or quality.check_answer(stem, answer) == "冲突":
-                return self.json({"error": "答案与验算结果冲突，请核对"}, 400)
-            if (
-                not isinstance(formulas, list)
-                or len(formulas) > 100
-                or any(not isinstance(f, str) for f in formulas)
-            ):
-                raise ValueError()
-            image = body.get("image_path") or ""
-            if image and not re.fullmatch(r"/(?:uploads|demo)/[\w.-]+\.(?:png|jpg|jpeg)", image):
-                raise ValueError()
-            if not 0.0 <= float(body.get("difficulty", 0.5)) <= 1:
-                raise ValueError()
-            analysis = body.get("analysis") or ""
-            steps = body.get("solution_steps") or []
-            if steps:
-                analysis = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(steps))
-            emb = vectorize(stem)
-            qtype = str(body.get("question_type") or "错题").strip()
-            if qtype not in ("错题", "普通题", "例题"):
-                raise ValueError()
-            ocr_score = body.get("ocr_confidence")
-            if ocr_score is not None and not 0 <= float(ocr_score) <= 1:
-                raise ValueError()
-            conn.execute(
-                "INSERT INTO questions(id,subject,stem,plain,formulas,answer,analysis,image_path,"
-                "ocr_engine,ocr_confidence,kp_primary,kp_tags,error_type,error_cause,difficulty,"
-                "source,question_type,engine,created_at,embedding) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    qid,
-                    subject,
-                    stem,
-                    plain,
-                    json.dumps(formulas, ensure_ascii=False),
-                    answer,
-                    analysis,
-                    body.get("image_path") or "",
-                    body.get("ocr_engine") or "manual",
-                    body.get("ocr_confidence"),
-                    primary,
-                    json.dumps(kp_ids, ensure_ascii=False),
-                    (body.get("error_type") or "程序性错误") if qtype == "错题" else "",
-                    (body.get("error_cause") or "") if qtype == "错题" else "",
-                    float(body.get("difficulty", 0.5)),
-                    "user",
-                    qtype,
-                    body.get("engine") or "offline-rule",
-                    now_str(),
-                    pack(emb),
-                ),
-            )
-            quality.index_question(conn, qid, subject, stem)
-            conn.execute("DELETE FROM plans")
-            t = infer(
-                conn,
-                kg,
-                kp_ids,
-                error_type=(body.get("error_type") or "程序性错误") if qtype == "错题" else "",
-                question_id=qid,
-                save=qtype == "错题",
-            )
-            # 可用反例核验的题目只使用已确认的考点，不再连带扣减推测的先修点。
-            updates = {}
-            if qtype == "错题":
-                supported = from_question({"id": qid, "subject": subject, "stem": stem})
-                updates = apply_error_evidence(conn, kg, t, direct_only=bool(supported))
-            for kid, change in updates.items():
-                change["name"] = kg.name(kid)
+            try:
+                result = entry.create_question(conn, body, kg=kg, index=index)
+            except entry.EntryError as exc:
+                return self.json({"error": str(exc)}, 400)
             conn.commit()
-            if custom_kp or auto_created:
+            if result["context_changed"]:
                 invalidate()
                 kg, index = get_ctx(conn)
-            detail = build_question_detail(conn, kg, index, qid)
-            return self.json({"ok": True, "question": detail, "trace": t, "mastery_updates": updates})
+            detail = build_question_detail(conn, kg, index, result["qid"])
+            return self.json({"ok": True, "duplicate": result["duplicate"], "question": detail,
+                              "trace": result.get("trace", detail["trace"]),
+                              "mastery_updates": result["mastery_updates"]})
         finally:
             conn.close()
 

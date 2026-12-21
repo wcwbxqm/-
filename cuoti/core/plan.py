@@ -312,19 +312,21 @@ def get_plan(
         )
         conn.commit()
 
-    done_ids = {
-        r["question_id"]
-        for r in conn.execute(
-            "SELECT DISTINCT question_id FROM reviews WHERE user_id=? AND date(ts)=? "
-            "AND question_id IS NOT NULL",
-            (user_id, today),
-        )
-    }
+    # 只有实际交卷或单题自评才会写 finished。旧版展示评分也会写 reviews。
+    done_ids = {r[0] for r in conn.execute("SELECT qid FROM finished WHERE day=?", (today,))}
     tasks = payload.get("tasks", [])
     current = mastery_map(conn, user_id)
     for t in tasks:
         t["mastery"] = round(current.get(t["kp_id"], {}).get("p_mastery", 0.5), 3)
         t["done"] = t["question_id"] in done_ids
+    # 今日任务受每日预算限制。完整清单实时读取，避免重用旧计划时漏掉刚录入的题。
+    from .study import personal_items
+    course_items = personal_items(conn, kg, subject) if subject else []
+    scheduled = {t["question_id"] for t in tasks}
+    scope = (payload.get("exam") or {}).get("chapters") or []
+    for item in course_items:
+        item["today"] = item["qid"] in scheduled
+        item["in_scope"] = not scope or item["chapter"] in scope
     total = len(tasks)
     done = sum(1 for t in tasks if t["done"])
     total_minutes = sum(t["minutes"] for t in tasks)
@@ -342,6 +344,7 @@ def get_plan(
         "progress": round(done / total, 3) if total else 0.0,
         "tasks": tasks,
         "exam": payload.get("exam"),
+        "course_items": course_items,
         "generated_at": payload.get("created_at", ""),
     }
 
@@ -372,7 +375,7 @@ def exam_plan(conn, kg, subject, target, user_id, today, daily_limit=0):
     daily = target is None
     if daily:
         target = {"minutes": 480, "chapters": [], "days": 1}
-    data = overview(conn, kg, subject)
+    data = overview(conn, kg, subject, include_questions=False)
     topics = {v["id"]: v for v in data["topics"]}
     m = mastery_map(conn, user_id)
     done = [json.loads(r[0]) for r in conn.execute(
@@ -381,6 +384,18 @@ def exam_plan(conn, kg, subject, target, user_id, today, daily_limit=0):
     remaining = max(0, target["minutes"] - sum(t["minutes"] for t in done))
     history = {r["question_id"]: r for r in conn.execute(
         "SELECT question_id,ts,grade,interval_days FROM reviews WHERE user_id=? ORDER BY ts,id", (user_id,))}
+    # 旧版初始化为整卷填写“良好”，但没有对应的用户交卷或单题自评。
+    # 留下历史分数，只在排期时将这类尚未作答的旧题视为待练。
+    if subject == "分布式计算" and conn.execute(
+        "SELECT 1 FROM settings WHERE k='demo_course_practice_v1'"
+    ).fetchone():
+        for row in conn.execute("""
+            SELECT i.qid FROM paper_items i JOIN reviews r ON r.question_id=i.qid
+            WHERE i.subject=? AND r.user_id=?
+              AND NOT EXISTS (SELECT 1 FROM finished f WHERE f.qid=i.qid)
+            GROUP BY i.qid HAVING COUNT(*)=1 AND MAX(r.grade)=3 AND MAX(r.source)='review'
+        """, (subject, user_id)):
+            history.pop(row[0], None)
     choose = {}
     missing = set()
     for e in records(conn, kg, subject, include_all=True):

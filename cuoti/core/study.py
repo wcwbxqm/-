@@ -141,6 +141,38 @@ def records(conn, kg, subject, include_all=False):
         yield item
 
 
+def personal_items(conn, kg, subject):
+    """个人题目按原题去重。列表不返回答案，单独练习仍校验题号与考点。"""
+    rows = conn.execute("""
+        SELECT q.id,q.question_type,q.kp_primary,q.source,substr(q.stem,1,90) short,
+               trim(coalesce(q.answer,''))<>'' ready,i.paper,i.number,i.detail,r.grade,
+               n.kp note_kp
+        FROM questions q
+        LEFT JOIN paper_items i ON i.qid=q.id
+        LEFT JOIN study_notes n ON n.qid=q.id
+        LEFT JOIN reviews r ON r.id=(SELECT MAX(x.id) FROM reviews x
+                                     WHERE x.user_id=? AND x.question_id=q.id)
+        WHERE q.subject=? AND (q.source='user' OR n.qid IS NOT NULL)
+        ORDER BY i.paper IS NULL,i.paper,i.number,q.created_at DESC,q.id,n.rowid
+    """, (USER_ID, subject))
+    items = {}
+    for row in rows:
+        qid = row["id"]
+        kid = row["note_kp"] or row["kp_primary"]
+        if not kg.has(kid) or kg.node(kid)["subject"] != subject:
+            continue
+        if qid not in items:
+            detail = json.loads(row["detail"]) if row["detail"] else {}
+            items[qid] = dict(qid=qid, kp=kid, name=kg.name(kid), topics=[],
+                              chapter=row["paper"] or chapter(kg.node(row["kp_primary"])),
+                              title=detail.get("title") or row["short"], number=row["number"],
+                              score=sum(detail.get("points", [])), ready=bool(row["ready"]),
+                              grade=row["grade"], question_type=row["question_type"])
+        if kid not in items[qid]["topics"]:
+            items[qid]["topics"].append(kid)
+    return list(items.values())
+
+
 def assessed(conn):
     """只显示有实际评分或录入证据的掌握度。笔记本身不产生评分。"""
     return {r[0] for r in conn.execute("""
@@ -151,7 +183,7 @@ def assessed(conn):
             AND (n.kp IS NULL OR n.kp=q.kp_primary)""", (USER_ID,))}
 
 
-def overview(conn, kg, subject):
+def overview(conn, kg, subject, *, include_questions=True):
     history = defaultdict(list)
     for r in conn.execute("""
         SELECT r.kp_id,r.question_id,r.ts,r.grade,r.interval_days FROM reviews r
@@ -191,6 +223,7 @@ def overview(conn, kg, subject):
         row["path"] = min(path)[-1] if path else [kid]
     papers = [r[0] for r in conn.execute("SELECT DISTINCT paper FROM paper_items WHERE subject=? ORDER BY paper", (subject,))]
     return {"topics": list(topics.values()), "papers": papers, "errors": errors, "goal": goal(conn, subject),
+            "questions": personal_items(conn, kg, subject) if include_questions else [],
             "subject": subject, "gate": gate, "model": llm.status()["enabled"]}
 
 

@@ -50,6 +50,12 @@ const Study = (() => {
     state.subject = subject;
     const topics = new Map(data.topics.map(n => [n.id, n]));
     const errors = data.errors;
+    const questions = data.questions || [];
+    const byTopic = new Map();
+    questions.forEach(q => q.topics.forEach(k => {
+      if (!byTopic.has(k)) byTopic.set(k, []);
+      byTopic.get(k).push(q);
+    }));
     const keys = new Set(errors.map(e => e.qid));
     const recordIndex = new Map(errors.map((e,i)=>[e,i]));
     const focus = topics.get(state.focus);
@@ -98,6 +104,11 @@ const Study = (() => {
           case 'mode': state.mode = v; showGroups(); break;
           case 'exam': await exam(subject, data); break;
           case 'question': await openQuestion(v); break;
+          case 'coursePractice': {
+            const q = questions.find(item => item.qid === v);
+            if (q) await start(subject, {...q, kp: q.topics.includes(state.focus) ? state.focus : q.kp});
+            break;
+          }
           case 'toggle': {
             const cards = $$('details.st-error', b.closest('.st-group'));
             const open = !cards.every(d => d.open);
@@ -128,11 +139,11 @@ const Study = (() => {
       </div>
       <div class="st-layout">
         <section class="st-sheet st-matrix">
-          <div class="st-columns st-thead"><span>章节 / 知识点</span><span>掌握度</span><span>错题</span><span>最近复习</span></div>
+          <div class="st-columns st-thead"><span>章节 / 知识点</span><span>掌握度</span><span>题目</span><span>最近复习</span></div>
           ${group(rows,n=>n.chapter).map(([name,items]) => `<div class="st-chapter">${esc(name)}</div>
             ${items.map(n=>`<button class="st-columns st-point" type="button" data-study="focus" data-value="${esc(n.id)}" aria-pressed="${n===active}">
               <span>${esc(n.name)}</span><span>${label(n)}${n.mastery==null?'':meter(n.mastery)}</span>
-              <span>${n.errors}</span><span>${n.last ? esc(n.last.slice(5,10)) : '—'}</span></button>`).join('')}`).join('') || empty('没有符合条件的知识点')}
+              <span>${byTopic.get(n.id)?.length || 0}</span><span>${n.last ? esc(n.last.slice(5,10)) : '—'}</span></button>`).join('')}`).join('') || empty('没有符合条件的知识点')}
         </section>
         <aside id="stDetail" aria-live="polite" class="st-sheet st-detail"></aside>
       </div>`;
@@ -144,10 +155,11 @@ const Study = (() => {
       state.focus = n.id;
       $('[data-nav="graph"]',view).dataset.kp = n.id;
       const area = $('#stDetail', host);
-      const related = errors.filter(e => e.kp === n.id);
+      const related = byTopic.get(n.id) || [];
       const pre = topics.get(n.path[0]);
       const first = errors.find(e => e.kp === pre?.id && e.answer?.trim()) ||
         errors.find(e => e.kp === n.id && e.answer?.trim());
+      const next = related.find(q => q.ready && q.grade == null) || related.find(q => q.ready);
       const path = n.path.map(id => topics.get(id)).filter(Boolean);
       area.innerHTML = `<div class="st-toolbar"><h3>${esc(n.name)}</h3><span class="st-status">${label(n)}</span></div>
         <p>${esc(n.description)}</p>
@@ -155,12 +167,12 @@ const Study = (() => {
           <div class="st-path">${path.map((p,i)=>btn('focus', (i+1)+'  '+p.name, p.id)).join('<span>→</span>')}</div>
           <p>${esc(pre.name)}掌握度 ${label(pre)}，低于达标线 ${pct(data.gate)}。${pre.errors ? '有 '+pre.errors+' 道相关错题。' : '最近复习时出现遗忘。'}</p></section>` : ''}
         <div class="st-tools">
-          ${first ? btn('practice', first.kp!==n.id?'先练前置错题':'重做错题',recordIndex.get(first),'primary') : ''}
+          ${first ? btn('practice', first.kp!==n.id?'先练前置错题':'重做错题',recordIndex.get(first),'primary') : next ? btn('coursePractice','练习原题',next.qid,'primary') : ''}
           ${btn('sources','查看相关课件',n.id)}
         </div>
-        <section><h4>相关错题</h4>
+        <section><h4>相关题目 · ${related.length} 道</h4>
           ${related.map(e=>`<button class="st-jump" type="button" data-study="question" data-value="${esc(e.qid)}">
-            <span>${esc(e.qid)} · ${esc(e.part)}</span>${esc(e.stem.slice(0,90))}</button>`).join('') || '<p>暂无个人错题</p>'}
+            <span>${esc(e.qid)} · ${esc(e.chapter)}${e.number?' · 第 '+e.number+' 题':''}</span>${esc(e.title)}</button>`).join('') || '<p>暂无个人题目</p>'}
         </section>
         ${n.prereqs.length ? `<section><h4>直接先修知识</h4><div class="st-tools">${n.prereqs.map(id=>btn('focus', topics.get(id).name,id)).join('')}</div></section>` : ''}
         <section><h4>最近复习</h4>${n.history.map(h=>`<div class="st-history"><span>${esc(h.ts.slice(0,10))}</span>
@@ -423,7 +435,8 @@ const Study = (() => {
   async function exam(subject, info) {
     const data=info||await get(subject);
     const goal=data.goal;
-    const chapters=[...new Set([...(data.papers||[]),...data.topics.map(n=>n.chapter)])];
+    const sizes=new Map(group(data.questions || [], q=>q.chapter).map(([name,rows])=>[name,rows.length]));
+    const chapters=[...new Set([...(data.papers||[]), ...sizes.keys(), ...data.topics.map(n=>n.chapter)])];
     openModal(`${modalHead('考试计划',subject+' · 本科目每天的时间预算')}
       <form class="modal-body form st-edit">
         <div class="st-split">
@@ -433,7 +446,7 @@ const Study = (() => {
             <input id="stMinutes" type="number" min="10" max="480" required value="${goal?.minutes||30}"></div>
         </div>
         <fieldset class="st-chapters"><legend>考试范围（章节或试卷）</legend>
-          ${chapters.map(c=>`<label><input type="checkbox" value="${esc(c)}" ${!goal?.chapters.length||goal.chapters.includes(c)?'checked':''}>${esc(c)}</label>`).join('')}
+          ${chapters.map(c=>`<label><input type="checkbox" value="${esc(c)}" ${!goal?.chapters.length||goal.chapters.includes(c)?'checked':''}>${esc(c)}（${sizes.get(c)||0} 题）</label>`).join('')}
         </fieldset>
         <p>考前按所选章节安排个人题目，已完成的题目保留并计入当天用时。考试结束后恢复日常计划。</p>
         <div class="st-tools"><button type="submit" class="btn primary">保存并查看计划</button>

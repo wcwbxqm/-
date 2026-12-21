@@ -39,7 +39,7 @@ class CourseTest(unittest.TestCase):
         self.kg = KnowledgeGraph.load(self.c)
         return courses.course(self.c, self.kg, SUB)["items"]
 
-    def test_demo_is_in_personal_bank_and_practiced(self):
+    def test_demo_preserves_graphics_progress_only(self):
         fresh = self.path.with_name("fresh.db")
         db.init_db(fresh, with_demo=True)
         c = db.get_conn(fresh)
@@ -60,13 +60,68 @@ class CourseTest(unittest.TestCase):
             self.assertEqual(sorted(papers.values()), [100, 100])
             self.assertEqual(sorted(detail["number"] for detail in (json.loads(q["detail"]) for q in group)),
                              [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6])
-        self.assertTrue((c.execute("SELECT count(*) FROM reviews").fetchone()[0]) == 22)
+        self.assertEqual(c.execute("SELECT count(*) FROM reviews").fetchone()[0], 11)
         kg = KnowledgeGraph.load(c)
-        for subject in ("分布式计算", "计算机图形学"):
-            self.assertEqual(courses.course(c, kg, subject)["counts"], {"passed": 11})
+        self.assertEqual(courses.course(c, kg, "分布式计算")["counts"], {"new": 11})
+        self.assertEqual(courses.course(c, kg, "计算机图形学")["counts"], {"passed": 11})
         # 分布式计算示例保留执行图和跨页上下文。
         self.assertTrue(any(json.loads(q["detail"]).get("diagram") for q in rows if q["subject"] == "分布式计算"))
         self.assertTrue(any(json.loads(q["detail"]).get("context") for q in rows if q["subject"] == "分布式计算"))
+
+    def test_old_demo_uses_entry_and_refreshes_daily_plan(self):
+        from unittest.mock import patch
+        from cuoti.core import entry
+        data = json.loads(courses.DEMO_FILE.read_text(encoding="utf-8"))
+        sub = data["subject"]
+        with self.c:
+            courses.import_course(self.c, data)
+            self.c.execute("UPDATE questions SET engine='course', plain='' WHERE subject=?", (sub,))
+            self.c.execute("INSERT INTO settings VALUES ('distributed_computing_2026_v1','1')")
+            self.c.execute("DELETE FROM qterms WHERE qid='Q171'")
+            self.c.execute("DELETE FROM seen WHERE qid='Q171'")
+            self.c.execute("INSERT INTO plans VALUES(?,?,?,?)",
+                           (db.USER_ID, db.now_str()[:10]+"|"+sub, '{"tasks":[]}', db.now_str()))
+        with patch.object(entry, "create_question", wraps=entry.create_question) as save:
+            db.init_db(self.path, with_demo=True)
+            db.init_db(self.path, with_demo=True)
+            entries = [c for c in save.call_args_list if c.args[1]["subject"] == sub]
+            self.assertEqual(len(entries), 11)
+            self.assertTrue(all(c.kwargs["refresh_id"] for c in entries))
+        kg = KnowledgeGraph.load(self.c)
+        plan = get_plan(self.c, kg, subject=sub, max_questions=4)
+        self.assertEqual(plan["total"], 4)
+        self.assertEqual(len(plan["course_items"]), 11)
+        self.assertEqual(sum(not q["today"] for q in plan["course_items"]), 7)
+        self.assertTrue(self.c.execute("SELECT 1 FROM qterms WHERE qid='Q171'").fetchone())
+        self.assertTrue(self.c.execute("SELECT 1 FROM seen WHERE qid='Q171'").fetchone())
+        self.assertEqual(self.c.execute("SELECT count(*) FROM questions WHERE engine='course'").fetchone()[0], 0)
+        self.assertEqual(self.c.execute("PRAGMA foreign_key_check").fetchall(), [])
+        overview = study.overview(self.c, kg, sub)
+        self.assertEqual(len(overview["questions"]), 11)
+        self.assertEqual(overview["errors"], [])
+        paper = data["questions"][-1]["paper"]
+        study.save_goal(self.c, kg, sub, dict(deadline=date.today().isoformat(), minutes=10, chapters=[paper]))
+        limited = get_plan(self.c, kg, subject=sub)
+        self.assertEqual(sum(q["in_scope"] for q in limited["course_items"]), 5)
+        self.assertTrue(all(t["paper_item"]["paper"] == paper for t in limited["tasks"]))
+        self.assertLessEqual(limited["minutes"], 10)
+
+    def test_old_display_grades_do_not_hide_normal_questions(self):
+        from cuoti.core.scheduler import grade_review
+        data = json.loads(courses.DEMO_FILE.read_text(encoding="utf-8"))
+        sub = data["subject"]
+        with self.c:
+            courses.import_course(self.c, data)
+            self.c.execute("INSERT INTO settings VALUES ('distributed_computing_2026_v1','1')")
+            self.c.execute("INSERT INTO settings VALUES ('demo_course_practice_v1','1')")
+            kg = KnowledgeGraph.load(self.c)
+            for row in self.c.execute("SELECT id,kp_primary FROM questions WHERE subject=?", (sub,)).fetchall():
+                grade_review(self.c, kg, row["kp_primary"], 3, row["id"])
+        db.init_db(self.path, with_demo=True)
+        plan = get_plan(self.c, KnowledgeGraph.load(self.c), subject=sub, max_questions=4)
+        self.assertEqual((plan["total"], plan["done"], len(plan["course_items"])), (4, 0, 11))
+        self.assertEqual(self.c.execute("SELECT COUNT(*) FROM reviews").fetchone()[0], 11)
+        self.assertEqual(self.c.execute("SELECT COUNT(*) FROM finished").fetchone()[0], 0)
 
     def test_demo_upgrade_preserves_existing_work(self):
         data = json.loads(courses.DEMO_FILE.read_text(encoding="utf-8"))
@@ -83,7 +138,7 @@ class CourseTest(unittest.TestCase):
         self.assertEqual(db.get_question(self.c,"Q172")["answer"], data["questions"][1]["answer"])
         counts = {row["subject"]: row for row in courses.counts(self.c)}
         self.assertEqual(counts[sub]["total"], 11)
-        self.assertEqual(courses.course(self.c, KnowledgeGraph.load(self.c), sub)["counts"], {"passed": 11})
+        self.assertEqual(courses.course(self.c, KnowledgeGraph.load(self.c), sub)["counts"], {"passed": 1, "new": 10})
         self.assertEqual(self.c.execute("SELECT count(*) FROM paper_items").fetchone()[0], 22)
 
     def test_demo_preserves_other_paper_with_same_name(self):

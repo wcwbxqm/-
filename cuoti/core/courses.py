@@ -4,11 +4,8 @@ from difflib import SequenceMatcher
 import json
 from pathlib import Path
 
-from . import quality, study
+from . import entry, quality, study
 from .db import USER_ID, get_question, now_str
-from .embed import pack, vectorize
-from .text import split_stem
-from .webkb import insert_node
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS paper_items(
@@ -36,12 +33,12 @@ def encode(data):
 
 RESOURCE_DIR = Path(__file__).resolve().parents[1] / "resources"
 DEMO_FILES = (
-    ("distributed_computing_2026_v1", RESOURCE_DIR / "distributed_computing_2026.json"),
+    ("distributed_computing_2026_v2", RESOURCE_DIR / "distributed_computing_2026.json"),
     ("computer_graphics_2026_v1", RESOURCE_DIR / "computer_graphics_2026.json"),
 )
 DEMO_FILE = DEMO_FILES[0][1]
 DEMO_PRACTICE_KEY = "demo_course_practice_v1"
-DEMO_PRACTICE_SUBJECTS = ("分布式计算", "计算机图形学")
+DEMO_PRACTICE_SUBJECT = "计算机图形学"
 
 
 def _import_demo_body(conn, body, key):
@@ -55,7 +52,15 @@ def _import_demo_body(conn, body, key):
     for paper in {q["paper"] for q in body["questions"]} & existing.keys():
         items = [q for q in body["questions"] if q["paper"] == paper]
         expected = {q["number"]: (q.get("context", "") + "\n\n" + q["stem"]).strip() for q in items}
-        if any(expected.get(n) != stem for n, stem in existing[paper].items()):
+        if any(n not in expected or quality.canonical(expected[n]) != quality.canonical(stem)
+               for n, stem in existing[paper].items()):
+            # 旧版已为同名冲突另建过示例卷时，继续使用该卷名。
+            prior = next((name for name, rows in existing.items()
+                          if name.startswith(paper + "（示例") and rows == expected), None)
+            if prior:
+                for item in items:
+                    item["paper"] = prior
+                continue
             name = paper + "（示例）"
             index = 2
             while name in existing:
@@ -69,9 +74,9 @@ def _import_demo_body(conn, body, key):
 
 def _fill_demo_missing_answers(conn):
     """把旧档案中只录入题干、没有答案的课程重复题补全。"""
-    for key, path in DEMO_FILES:
-        subject = json.loads(path.read_text(encoding="utf-8"))["subject"]
+    for _, path in DEMO_FILES:
         body = json.loads(path.read_text(encoding="utf-8"))
+        subject = body["subject"]
         for row in conn.execute(
             """SELECT q.id,q.stem FROM questions q
                WHERE q.subject=? AND q.source='user' AND trim(coalesce(q.answer,''))=''
@@ -91,7 +96,7 @@ def _fill_demo_missing_answers(conn):
 
 
 def _mark_demo_practiced(conn):
-    """让两份内置课程题在首次展示时呈现为已练习。已有自评不覆盖。"""
+    """保留图形学示例的展示进度，分布式计算和自行录入的题目不自动评分。"""
     if conn.execute("SELECT 1 FROM settings WHERE k=?", (DEMO_PRACTICE_KEY,)).fetchone():
         return
     from .kg import KnowledgeGraph
@@ -99,21 +104,20 @@ def _mark_demo_practiced(conn):
 
     kg = KnowledgeGraph.load(conn)
     rows = conn.execute(
-        """SELECT q.id,q.kp_primary FROM questions q
-           WHERE q.source='user' AND q.subject IN (?,?)
+        """SELECT q.id,q.kp_primary FROM questions q JOIN paper_items i ON i.qid=q.id
+           WHERE q.source='user' AND q.subject=?
              AND NOT EXISTS(SELECT 1 FROM reviews r WHERE r.user_id=? AND r.question_id=q.id)
            ORDER BY q.id""",
-        (*DEMO_PRACTICE_SUBJECTS, USER_ID),
+        (DEMO_PRACTICE_SUBJECT, USER_ID),
     ).fetchall()
     for row in rows:
         grade_review(conn, kg, row["kp_primary"], 3, row["id"])
-    for subject in DEMO_PRACTICE_SUBJECTS:
-        study.clear_plan(conn, subject)
+    study.clear_plan(conn, DEMO_PRACTICE_SUBJECT)
     conn.execute("INSERT INTO settings(k,v) VALUES(?, '1')", (DEMO_PRACTICE_KEY,))
 
 
 def install_demo(conn):
-    """录入两份预置作业，并让课程训练初始呈现为已练习。"""
+    """按单题录入流程保存作业，每个档案和版本仅处理一次。"""
     for key, path in DEMO_FILES:
         if conn.execute("SELECT 1 FROM settings WHERE k=?", (key,)).fetchone():
             continue
@@ -132,7 +136,6 @@ def import_course(conn, body, *, demo=False):
         raise ValueError("请选择 course-v1 课程文件，每次最多 300 道题")
     inserted = 0
     keys = set()
-    current = conn.execute("SELECT MAX(CAST(substr(id,2) AS INTEGER)) FROM questions WHERE id GLOB 'Q[0-9]*'").fetchone()[0] or 0
     for item in items:
         if not isinstance(item, dict):
             raise ValueError("请检查题目格式")
@@ -159,45 +162,30 @@ def import_course(conn, body, *, demo=False):
                 raise ValueError("执行图格式有误")
             detail["diagram"] = {k: checked(item["diagram"].get(k), 16, True)
                                  for k in ("sender", "receiver", "send", "receive", "after")}
-        old = conn.execute("""SELECT q.stem FROM paper_items i JOIN questions q ON q.id=i.qid
+        old = conn.execute("""SELECT q.id,q.stem FROM paper_items i JOIN questions q ON q.id=i.qid
                             WHERE i.subject=? AND i.paper=? AND i.number=?""", (sub, paper, num)).fetchone()
         if old:
-            if old[0] != stem:
+            if quality.canonical(old["stem"]) != quality.canonical(stem):
                 raise ValueError(f"{paper} 第 {num} 题与已有题目冲突。请核对卷名和题号")
-            continue
-        match = quality.exact(conn, sub, stem)
-        if match and not demo:
-            raise ValueError(f"{paper} 第 {num} 题已有相同题干，请先核对")
-        if match and demo:
-            # 单独录入过的原题沿用原编号、作答和笔记，仅补足缺失内容及卷内位置。
-            qid = match["id"]
-            reused = conn.execute("""UPDATE questions SET
-                answer=CASE WHEN trim(coalesce(answer,''))='' THEN ? ELSE answer END,
-                analysis=CASE WHEN trim(coalesce(analysis,''))='' THEN ? ELSE analysis END
-                WHERE id=? AND source='user' AND stem=?
-                  AND NOT EXISTS(SELECT 1 FROM paper_items WHERE qid=?)""",
-                (answer, analysis, qid, stem, qid))
-            if reused.rowcount:
-                conn.execute("INSERT INTO paper_items VALUES(?,?,?,?,?)", (qid, sub, paper, num, encode(detail)))
-                inserted += 1
+            if not demo:
                 continue
-        kid = insert_node(conn, sub, topic, paper, detail["title"], [detail["title"], detail["kind"]])
-        current += 1
-        qid = f"Q{current:03d}"
-        plain, formulas = split_stem(stem)
-        difficulty = min(.95, .25 + sum(points) / 40)
-        conn.execute("""INSERT INTO questions
-            (id,subject,stem,plain,formulas,answer,analysis,image_path,ocr_engine,ocr_confidence,
-             kp_primary,kp_tags,error_type,error_cause,difficulty,source,question_type,engine,created_at,embedding)
-            VALUES(?,?,?,?,?,?,?,'','manual',1,?,?,'','',?,'user','普通题','course',?,?)""",
-                     (qid, sub, stem, plain, encode(formulas), answer, analysis, kid, encode([kid]),
-                      difficulty, now_str(), pack(vectorize(stem))))
-        quality.index_question(conn, qid, sub, stem)
-        conn.execute("INSERT INTO paper_items VALUES(?,?,?,?,?)", (qid, sub, paper, num, encode(detail)))
-        inserted += 1
-    if inserted:
-        study.clear_plan(conn, sub)
-        conn.execute("DELETE FROM plans WHERE user_id=? AND date=?", (USER_ID, now_str()[:10]))
+        refresh_id = old["id"] if old else None
+        if demo and not old:
+            match = quality.exact(conn, sub, stem)
+            if match:
+                # 同一原题若已归入另一份卷，不改变旧卷的归属。
+                if conn.execute("SELECT 1 FROM paper_items WHERE qid=?", (match["id"],)).fetchone():
+                    continue
+                refresh_id = match["id"]
+        fields = dict(subject=sub, stem=stem, custom_kp=topic, answer=answer, analysis=analysis,
+                      question_type="普通题", difficulty=min(.95, .25 + sum(points) / 40))
+        result = entry.create_question(conn, fields, paper=detail, refresh_id=refresh_id)
+        if result["duplicate"]:
+            raise ValueError(f"{paper} 第 {num} 题已有相同题干，请先核对")
+        if not old:
+            conn.execute("INSERT INTO paper_items VALUES(?,?,?,?,?)",
+                         (result["qid"], sub, paper, num, encode(detail)))
+            inserted += 1
     return {"subject": sub, "added": inserted, "existing": len(items) - inserted}
 
 

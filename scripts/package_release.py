@@ -79,6 +79,7 @@ CORE = [
     "diagnostics",
     "db",
     "embed",
+    "entry",
     "family_llm",
     "importer",
     "kg",

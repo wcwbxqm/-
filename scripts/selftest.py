@@ -98,7 +98,7 @@ def main():
     code, st = get_json("/api/state")
     check(
         "GET /api/state",
-        code == 200 and st["stats"]["questions"] == 161 and st["courses"][0]["total"] == 11,
+        code == 200 and st["stats"]["questions"] == 172 and {q["subject"]: q["total"] for q in st["courses"]} == {"分布式计算": 11, "计算机图形学": 11},
         f"questions={st['stats']['questions']}",
     )
     check(
@@ -108,14 +108,14 @@ def main():
     )
     check("state.llm 字段完整", "mode" in st["llm"] and "model" in st["llm"])
     check(
-        "新档案不显示基于样题推测的个人学情",
-        not st["recent_traces"] and not st["weak_points"] and st["stats"]["avg_mastery"] is None,
+        "分布式计算初始未评分，保留图形学练习示例",
+        not st["recent_traces"] and {q["subject"]: q["practiced"] for q in st["courses"]} == {"分布式计算": 0, "计算机图形学": 11},
     )
 
     code, kg = get_json("/api/kg")
     check(
         "GET /api/kg",
-        code == 200 and len(kg["nodes"]) == 94 and len(kg["edges"]) == 97,
+        code == 200 and len(kg["nodes"]) == 105 and len(kg["edges"]) == 97,
         f"nodes={len(kg['nodes'])}, edges={len(kg['edges'])}",
     )
 

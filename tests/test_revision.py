@@ -482,9 +482,10 @@ class HttpTest(unittest.TestCase):
         cls.addClassCleanup(folder.cleanup)
         root = Path(folder.name)
         cls.main, cls.second, cls.lan = [secrets.token_urlsafe(22) for _ in range(3)]
+        cls.course_token = secrets.token_urlsafe(22)
         settings = patch.dict(
             os.environ,
-            CUOTI_USERS=json.dumps(dict(owner=cls.main, student=cls.second)),
+            CUOTI_USERS=json.dumps(dict(owner=cls.main, student=cls.second, course=cls.course_token)),
             CUOTI_AI_TOKENS="{}",
             CUOTI_SEED_HISTORY="0",
             AI_API_TOKEN=cls.lan,
@@ -564,6 +565,37 @@ class HttpTest(unittest.TestCase):
         result = self.call("/api/questions" + query)["items"]
         self.assertEqual(result[0]["id"], responses[0]["question"]["id"])
         self.assertTrue(all(x["subject"] == "数学" for x in result))
+
+    def test_course_entries_via_question_form(self):
+        from cuoti.core import courses
+        from functools import partial
+        call = partial(self.call, token=self.course_token)
+        data = json.loads(courses.DEMO_FILE.read_text(encoding="utf-8"))
+        subject = data["subject"]
+        params = "?" + urlencode({"subject": subject})
+        saved = set()
+        for question in data["questions"]:
+            stem = (question.get("context", "") + "\n\n" + question["stem"]).strip()
+            body = dict(subject=subject, custom_kp=question["topic"], stem=stem, question_type="普通题",
+                        answer=question["answer"], analysis=question["analysis"], ocr_engine="manual")
+            response = call("/api/questions", body)
+            self.assertFalse(response.get("duplicate"))
+            self.assertFalse(response["mastery_updates"])
+            saved.add(response["question"]["id"])
+        self.assertEqual(len(saved), 11)
+        self.assertTrue(call("/api/questions", body)["duplicate"])
+        plan = call("/api/review/today" + params)["plan"]
+        self.assertEqual({q["qid"] for q in plan["course_items"]}, saved)
+        daily_limit = call("/api/settings/preferences")["preferences"]["plan_per_subject"]
+        self.assertEqual(sum(q["today"] for q in plan["course_items"]), daily_limit)
+        other = next(q for q in plan["course_items"] if not q["today"])
+        task = call("/api/study/task" + params + "&" + urlencode(dict(qid=other["qid"], kp=other["kp"])))
+        self.assertTrue(task["personal"])
+        call("/api/review/grade", dict(question_id=other["qid"], kp_id=other["kp"], grade=3, personal=True))
+        updated = call("/api/review/today" + params)["plan"]
+        self.assertEqual([q["qid"] for q in updated["course_items"] if q["grade"] == 3], [other["qid"]])
+        self.assertEqual(len(updated["course_items"]), 11)
+        self.assertNotIn(subject, self.call("/api/state", token=self.second)["subjects"])
 
     def test_custom_and_answers(self):
         u = self.call("/api/capture", dict(text="递归", subject="算法研讨"))["understanding"]

@@ -937,6 +937,7 @@ function graphLink(q, label) {
 
 function showSaved(res) {
   const q = res.question;
+  App.reviewSubject = q.subject;
   const t = res.trace;
   const updates = res.mastery_updates || {};
   const upRows = Object.entries(updates).map(([kp, v]) =>
@@ -948,6 +949,7 @@ function showSaved(res) {
       ${q.question_type === '错题' ? `<details class="dx-reference"><summary>相关知识点与先修路径</summary>${traceChainHtml(t)}</details>` : `<p>${esc(q.question_type)}已归入「${esc(q.kp_names.join('、'))}」。</p>`}
       <div class="row wrap" style="margin-top:16px">
         <button class="btn primary" type="button" id="learnSaved">课程练习</button>
+        <a class="btn ghost" href="#/review" data-nav="close">复习计划</a>
         <button class="btn ghost" type="button" id="recordSaved">记录错问</button>
         <a class="btn ghost" href="#/questions" data-nav="close">查看题库</a>
         <button class="btn ghost" data-nav="capture">再录一题</button>
@@ -1552,6 +1554,8 @@ async function renderReview(view) {
   const data = await api(`/api/review/today?subject=${encodeURIComponent(subject)}`);
   const plan = data.plan || { tasks: [], total: 0, done: 0, remaining: 0, minutes: 0, progress: 0 };
   const tasks = plan.tasks || [];
+  const course = plan.course_items || [];
+  const extra = course.filter(q => !q.today);
   const kpItems = plan.exam ? (data.items || []).filter(it =>
     tasks.some(t => t.kp_id === it.kp_id)) : (data.items || []);
   const diagQueue = data.diagnostics || [];
@@ -1563,7 +1567,7 @@ async function renderReview(view) {
     </a>`).join('') : '';
   view.innerHTML = `
     <div class="review-head" style="margin-bottom:14px">
-      <div><h3>复习安排</h3><p class="hint">按记忆状态和先修关系排列</p></div>
+      <div><h3>复习安排</h3><p class="hint">${course.length ? esc(subject)+' · 个人题目 '+course.length+' 道' : '按记忆状态和先修关系排列'}</p></div>
       <div class="seg" id="rSeg">
         ${subjects.map((s) => `<button type="button" data-v="${esc(s)}" class="${subject === s ? 'on' : ''}">${esc(s)}</button>`).join('')}
       </div>
@@ -1601,7 +1605,7 @@ async function renderReview(view) {
               <div class="pt-stem">${esc(short)}</div>
               <div class="pt-meta">
                 <span class="chip">${esc(t.kp_name)}</span>
-                <span class="chip">${esc(t.stage || "")}</span>
+                <span class="chip">${t.paper_item ? esc(t.question_id) : esc(t.stage || "")}</span>
                 ${kindPill(t.kind)}
               </div>
               ${t.reason ? `<div class="pt-reason">${esc(t.reason)}</div>` : ''}
@@ -1615,6 +1619,23 @@ async function renderReview(view) {
       </div>
     </div>
 
+    ${extra.length ? `<section class="panel section-gap" id="otherQuestions">
+      <div class="panel-head"><h3>其余课程题目 · ${extra.length} 道</h3>
+        <button type="button" class="btn ghost sm" id="allCourseQuestions">查看全部 ${course.length} 道</button>
+      </div>
+      ${extra.map((q,i) => {
+        const label = !q.ready ? '待补答案' : !q.in_scope ? '考试范围外' :
+          q.grade == null ? '未练' : q.grade >= 3 ? '已达标' : '需巩固';
+        return `<div class="co-row">
+          <button type="button" class="co-name" data-other-info="${i}">
+            <span class="co-meta">${esc(q.qid)} · ${esc(q.chapter)}${q.number?' · 第 '+q.number+' 题 · '+q.score+' 分':''}</span>
+            <b>${esc(q.title)}</b>
+          </button>
+          <span class="pill">${label}</span>
+          <button class="btn ghost sm" data-other-start="${i}" type="button">${q.ready?'练习':'补答案'}</button>
+        </div>`;
+      }).join('')}
+    </section>` : ''}
     <p class="st-more"><a class="panel-link" href="#/diagnostics">可选练习 · 对照题与复测</a></p>
     <details class="card section-gap review-more">
       <summary>按知识点查看优先级（${kpItems.length} 个）</summary>
@@ -1639,6 +1660,18 @@ async function renderReview(view) {
 `;
 
   Study.bindReview(view,subject);
+  if (extra.length) {
+    $('#allCourseQuestions',view).onclick = () => Courses.navigate(subject);
+    $$('[data-other-info]',view).forEach(b => b.onclick = () => openQuestion(extra[b.dataset.otherInfo].qid));
+    $$('[data-other-start]',view).forEach(b => b.onclick = async () => {
+      const q = extra[b.dataset.otherStart];
+      if (!q.ready) return openQuestion(q.qid);
+      try {
+        const params = new URLSearchParams({subject, qid:q.qid, kp:q.kp});
+        openTask(await api('/api/study/task?' + params));
+      } catch(e) { toast(e.message,'err'); }
+    });
+  }
   $$('#planList .plan-task').forEach((el) => {
     const task = tasks.find((t) => t.question_id === el.dataset.q);
     if (task) el.onclick = () => openTask(task);

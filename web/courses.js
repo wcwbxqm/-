@@ -75,6 +75,7 @@ const Courses = (() => {
           <button id="coUpload" class="btn primary sm">导入课程题库</button>
         </div>
       </div><div id="coMain"></div></div>`;
+    if(subject)App.reviewSubject=subject;
     const root=$('#coMain',view);
     const upload=$('#coUpload',view), file=$('#coFile',view);
     upload.onclick=()=>file.click();
@@ -117,7 +118,8 @@ const Courses = (() => {
       }).join('')}</div>
       <section class="panel co-bank">
       <div class="st-toolbar"><h3>分题练习</h3>
-        <div class="st-tools"><button class="btn ghost sm" id="coExam">考试计划</button>
+        <div class="st-tools"><a class="btn ghost sm" href="#/review">复习计划</a>
+        <button class="btn ghost sm" id="coExam">考试计划</button>
         <button class="btn primary sm" id="coPractice">开始练习</button></div>
       </div>
       <div class="co-filter">
