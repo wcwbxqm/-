@@ -60,6 +60,7 @@ FILES = [
     "tests/test_auto_kp.py",
     "data/demo_images/q1_quadratic.png",
     "cuoti/resources/distributed_computing_2026.json",
+    "cuoti/resources/computer_graphics_2026.json",
     "cuoti/resources/LICENSE.zh_vectors",
     "cuoti/resources/zh_vectors.npz",
     "cuoti/resources/README.md",

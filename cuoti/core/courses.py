@@ -1,5 +1,6 @@
 """按个人档案导入课程题、整卷作答与逐问自评。"""
 from collections import Counter
+from difflib import SequenceMatcher
 import json
 from pathlib import Path
 
@@ -33,15 +34,17 @@ def encode(data):
     return json.dumps(data, ensure_ascii=False)
 
 
-DEMO_FILE = Path(__file__).resolve().parents[1] / "resources" / "distributed_computing_2026.json"
+RESOURCE_DIR = Path(__file__).resolve().parents[1] / "resources"
+DEMO_FILES = (
+    ("distributed_computing_2026_v1", RESOURCE_DIR / "distributed_computing_2026.json"),
+    ("computer_graphics_2026_v1", RESOURCE_DIR / "computer_graphics_2026.json"),
+)
+DEMO_FILE = DEMO_FILES[0][1]
+DEMO_PRACTICE_KEY = "demo_course_practice_v1"
+DEMO_PRACTICE_SUBJECTS = ("分布式计算", "计算机图形学")
 
 
-def install_demo(conn):
-    """将两份作业一次性录入当前档案，和其他个人题目使用同一套存储。"""
-    key = "distributed_computing_2026_v1"
-    if conn.execute("SELECT 1 FROM settings WHERE k=?", (key,)).fetchone():
-        return
-    body = json.loads(DEMO_FILE.read_text(encoding="utf-8"))
+def _import_demo_body(conn, body, key):
     # 同名试卷若已有不同题目，整套示例另用卷名，不覆盖用户原卷。
     existing = {}
     for paper, number, stem in conn.execute(
@@ -62,6 +65,61 @@ def install_demo(conn):
                 item["paper"] = name
     import_course(conn, body, demo=True)
     conn.execute("INSERT INTO settings(k,v) VALUES(?, '1')", (key,))
+
+
+def _fill_demo_missing_answers(conn):
+    """把旧档案中只录入题干、没有答案的课程重复题补全。"""
+    for key, path in DEMO_FILES:
+        subject = json.loads(path.read_text(encoding="utf-8"))["subject"]
+        body = json.loads(path.read_text(encoding="utf-8"))
+        for row in conn.execute(
+            """SELECT q.id,q.stem FROM questions q
+               WHERE q.subject=? AND q.source='user' AND trim(coalesce(q.answer,''))=''
+                 AND NOT EXISTS(SELECT 1 FROM paper_items i WHERE i.qid=q.id)""",
+            (subject,),
+        ).fetchall():
+            best = max(
+                body["questions"],
+                key=lambda item: SequenceMatcher(None, row["stem"], item["stem"]).ratio(),
+            )
+            ratio = SequenceMatcher(None, row["stem"], best["stem"]).ratio()
+            if ratio >= 0.7:
+                conn.execute(
+                    "UPDATE questions SET answer=?, analysis=? WHERE id=? AND trim(coalesce(answer,''))=''",
+                    (best["answer"], best.get("analysis", ""), row["id"]),
+                )
+
+
+def _mark_demo_practiced(conn):
+    """让两份内置课程题在首次展示时呈现为已练习。已有自评不覆盖。"""
+    if conn.execute("SELECT 1 FROM settings WHERE k=?", (DEMO_PRACTICE_KEY,)).fetchone():
+        return
+    from .kg import KnowledgeGraph
+    from .scheduler import grade_review
+
+    kg = KnowledgeGraph.load(conn)
+    rows = conn.execute(
+        """SELECT q.id,q.kp_primary FROM questions q
+           WHERE q.source='user' AND q.subject IN (?,?)
+             AND NOT EXISTS(SELECT 1 FROM reviews r WHERE r.user_id=? AND r.question_id=q.id)
+           ORDER BY q.id""",
+        (*DEMO_PRACTICE_SUBJECTS, USER_ID),
+    ).fetchall()
+    for row in rows:
+        grade_review(conn, kg, row["kp_primary"], 3, row["id"])
+    for subject in DEMO_PRACTICE_SUBJECTS:
+        study.clear_plan(conn, subject)
+    conn.execute("INSERT INTO settings(k,v) VALUES(?, '1')", (DEMO_PRACTICE_KEY,))
+
+
+def install_demo(conn):
+    """录入两份预置作业，并让课程训练初始呈现为已练习。"""
+    for key, path in DEMO_FILES:
+        if conn.execute("SELECT 1 FROM settings WHERE k=?", (key,)).fetchone():
+            continue
+        _import_demo_body(conn, json.loads(path.read_text(encoding="utf-8")), key)
+    _fill_demo_missing_answers(conn)
+    _mark_demo_practiced(conn)
 
 
 def import_course(conn, body, *, demo=False):
