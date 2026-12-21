@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -158,7 +159,8 @@ def init_db(db_path: Path | str | None = None, reset: bool = False) -> None:
     conn = get_conn(path)
     from .study import SCHEMA as study_schema
 
-    conn.executescript(SCHEMA + study_schema)
+    from .courses import SCHEMA as course_schema
+    conn.executescript(SCHEMA + study_schema + course_schema)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(questions)")}
     if "question_type" not in cols:
         conn.execute("ALTER TABLE questions ADD COLUMN question_type TEXT DEFAULT '错题'")
@@ -182,6 +184,7 @@ def init_db(db_path: Path | str | None = None, reset: bool = False) -> None:
     conn.commit()
     _seed(conn)
     _split_408_courses(conn)
+    _retire_high_school_samples(conn)
     from .quality import index_question
 
     if not conn.execute("SELECT 1 FROM settings WHERE k='index_v2'").fetchone():
@@ -191,6 +194,52 @@ def init_db(db_path: Path | str | None = None, reset: bool = False) -> None:
         conn.execute("DELETE FROM plans")
         conn.commit()
     conn.close()
+
+
+def _retire_high_school_samples(conn):
+    """旧档案只清理原有的二十道高中样题，保留用户录入或已作个人批注的内容。"""
+    if conn.execute("SELECT 1 FROM settings WHERE k='course_bank_v1'").fetchone():
+        return
+    # 原始参考答案的摘要。旧版本允许单独编辑答案，未写错问笔记时也要保留这些改动。
+    originals = {
+        "Q011": "3eacc95bd9333bb8",
+        "Q012": "599fdce086f76978",
+        "Q013": "b851d3c2cab4c84a",
+        "Q014": "753c67603e26befa",
+        "Q015": "4f9f070c9bd36a05",
+        "Q016": "4f980607a086b220",
+        "Q017": "f5ca38f748a1d6ea",
+        "Q018": "ca850e3911b0d6d3",
+        "Q019": "29c024280db01e9e",
+        "Q020": "7374730d1fa1fc6c",
+        "Q021": "5ff85cf9c29730c2",
+        "Q022": "aa52d2548dba1646",
+        "Q023": "4cf815b83dd31d35",
+        "Q024": "a8a39f780ca0771f",
+        "Q025": "94a4c2c24fe53f29",
+        "Q026": "2f52f347e795e9a5",
+        "Q027": "1cc96fa5c7cdc41d",
+        "Q028": "2c624232cdd22177",
+        "Q029": "6cb4e79bf0ca7480",
+        "Q030": "8bea24910e55d605",
+    }
+    with conn:
+        for row in conn.execute("""
+            SELECT q.id, q.answer FROM questions q JOIN knowledge_points k ON k.id=q.kp_primary
+            WHERE q.source='seed' AND k.stage='高中' AND q.id BETWEEN 'Q011' AND 'Q030'
+        """).fetchall():
+            qid, answer = row
+            if qid not in originals:
+                continue
+            edited = answer and hashlib.sha256(answer.encode()).hexdigest()[:16] != originals[qid]
+            if edited or conn.execute("SELECT 1 FROM study_notes WHERE qid=?", (qid,)).fetchone():
+                conn.execute("UPDATE questions SET source='user',question_type='普通题' WHERE id=?", (qid,))
+                continue
+            for table in ("qterms", "seen", "finished"):
+                conn.execute(f"DELETE FROM {table} WHERE qid=?", (qid,))
+            conn.execute("DELETE FROM questions WHERE id=?", (qid,))
+        conn.execute("DELETE FROM plans")
+        conn.execute("INSERT INTO settings VALUES('course_bank_v1','1')")
 
 
 def _split_408_courses(conn: sqlite3.Connection) -> None:
@@ -342,6 +391,8 @@ def get_question(conn: sqlite3.Connection, qid: str) -> dict | None:
         except json.JSONDecodeError:
             q[key] = []
     q.pop("embedding", None)
+    from .courses import metadata
+    q["paper_item"] = metadata(conn, qid)
     return q
 
 
@@ -397,7 +448,10 @@ def get_kp(conn: sqlite3.Connection, kp_id: str) -> dict | None:
 def all_kps(conn: sqlite3.Connection) -> list[dict]:
     return dicts(
         conn.execute(
-            "SELECT id,name,subject,stage,chapter,aliases,description,embedding FROM knowledge_points"
+            """SELECT id,name,subject,stage,chapter,aliases,description,embedding FROM knowledge_points k
+               WHERE stage IS NOT '高中'
+                  OR EXISTS (SELECT 1 FROM questions q WHERE q.kp_primary=k.id OR instr(q.kp_tags, '"'||k.id||'"')>0)
+                  OR EXISTS (SELECT 1 FROM study_notes n WHERE n.kp=k.id)"""
         )
     )
 

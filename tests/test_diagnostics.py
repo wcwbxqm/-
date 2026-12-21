@@ -104,7 +104,7 @@ class DiagnosticRunTest(unittest.TestCase):
     def test_supported_scope(self):
         matches = {q["id"] for q in self.conn.execute("SELECT * FROM questions") if from_question(q)}
         self.assertEqual(
-            matches, {"Q001", "Q023", "Q032", "Q122", "Q139", "Q141", "Q149", "Q150", "Q162", "Q163"}
+            matches, {"Q001", "Q032", "Q122", "Q139", "Q141", "Q149", "Q150", "Q162", "Q163"}
         )
         for qid in matches:
             item = from_question(db.get_question(self.conn, qid))

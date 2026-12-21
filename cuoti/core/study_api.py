@@ -1,14 +1,26 @@
 """本机已登录会话下的个人复习接口。"""
-from . import study, materials, ocr
+import json
+
+from . import study, materials, ocr, courses
 from .plan import task_for_record
 
 
 def dispatch(conn, kg, method, path, params):
     subject = study.checked(params.get("subject"), 40, True)
+    if method == "POST" and path == "/api/study/import-course":
+        return courses.import_course(conn, params)
     if not any(n["subject"] == subject for n in kg.nodes.values()):
         raise ValueError("请先选择已有科目")
     get = params.get
     if method == "GET":
+        if path == "/api/study/course":
+            return courses.course(conn, kg, subject)
+        if path == "/api/study/result":
+            row = conn.execute("SELECT * FROM paper_results WHERE subject=? AND id=?",
+                               (subject, int(get("id")))).fetchone()
+            if row is None:
+                raise ValueError("没有这次自测")
+            return {**dict(row), "responses": json.loads(row["responses"])}
         if path == "/api/study":
             return study.overview(conn, kg, subject)
         if path == "/api/study/materials":
@@ -19,6 +31,8 @@ def dispatch(conn, kg, method, path, params):
         if path == "/api/study/task":
             return task_for_record(conn, kg, get("qid"), get("kp"), subject)
     elif method == "POST":
+        if path in ("/api/study/draft", "/api/study/submit"):
+            return courses.record_paper(conn, kg, subject, params, path.endswith("/submit"))
         if path == "/api/study/note":
             return study.save_note(conn, kg, subject, params)
         if path == "/api/study/analyze":

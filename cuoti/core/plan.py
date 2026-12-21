@@ -135,6 +135,8 @@ def _task_from(
     diff = float(q.get("difficulty") or 0.5)
     return {
         "task_id": q["id"],
+        "analysis": q.get("analysis") or "",
+        "paper_item": q.get("paper_item"),
         "kp_id": qkp,
         "kp_name": node["name"],
         "subject": node.get("subject", ""),
@@ -299,6 +301,9 @@ def get_plan(
         target = goal(conn, subject)
         if target and target["days"] >= 0:
             payload = exam_plan(conn, kg, subject, target, user_id, today)
+        elif subject and conn.execute("SELECT 1 FROM questions WHERE subject=? AND source='user' "
+                                     "AND question_type IN ('普通题','例题') LIMIT 1", (subject,)).fetchone():
+            payload = exam_plan(conn, kg, subject, None, user_id, today, max_questions)
         else:
             payload = build_plan(conn, kg, user_id, max_questions, subject, variant)
         conn.execute(
@@ -342,29 +347,31 @@ def get_plan(
 
 
 def task_for_record(conn, kg, qid, kid, subject):
-    """从本人错题发起单独复习，题目及考点始终在服务端配对。"""
-    from .study import records
-    from .db import get_question
-
-    if not any(e["qid"] == qid and e["kp"] == kid for e in records(conn, kg, subject)):
-        raise ValueError("请从当前科目的错题开始复习")
-    q = get_question(conn, qid)
+    """从个人题目发起单独复习，题目及考点始终在服务端配对。"""
+    from .study import question
+    q = question(conn, subject, qid)
+    if not ((q["source"] == "user" and q["kp_primary"] == kid) or
+            conn.execute("SELECT 1 FROM study_notes WHERE qid=? AND kp=?", (qid, kid)).fetchone()):
+        raise ValueError("请从本课程的个人题目开始练习")
     if not q["answer"].strip():
         raise ValueError("请在题库中补充参考答案")
     q["kp_primary"] = kid
-    task = _task_from(q, kg, mastery_map(conn), "错题重做", "根据本次作答自评")
+    task = _task_from(q, kg, mastery_map(conn), "课程练习", "根据本次作答自评")
     task["done"] = bool(conn.execute(
         "SELECT 1 FROM finished WHERE day=? AND qid=?", (now_str()[:10], qid)).fetchone())
     task["personal"] = True
     return task
 
 
-def exam_plan(conn, kg, subject, target, user_id, today):
+def exam_plan(conn, kg, subject, target, user_id, today, daily_limit=0):
     """按当前章节和剩余时间选本人原题，一题多问只占一个时间段。"""
-    from .study import overview
+    from .study import overview, records
     from .db import get_question
     import math
 
+    daily = target is None
+    if daily:
+        target = {"minutes": 480, "chapters": [], "days": 1}
     data = overview(conn, kg, subject)
     topics = {v["id"]: v for v in data["topics"]}
     m = mastery_map(conn, user_id)
@@ -376,7 +383,7 @@ def exam_plan(conn, kg, subject, target, user_id, today):
         "SELECT question_id,ts,grade,interval_days FROM reviews WHERE user_id=? ORDER BY ts,id", (user_id,))}
     choose = {}
     missing = set()
-    for e in data["errors"]:
+    for e in records(conn, kg, subject, include_all=True):
         qid, kid = e["qid"], e["kp"]
         if target["chapters"] and e["chapter"] not in target["chapters"]:
             continue
@@ -390,9 +397,12 @@ def exam_plan(conn, kg, subject, target, user_id, today):
         # 估计记忆状态只用于排序，历史做对的题在临考前重新纳入。
         elapsed = days_between(last["ts"], now_str()) if last else 0
         overdue = not last or elapsed >= last["interval_days"]
-        if last and last["grade"] >= 3 and not overdue and target["days"] > 1:
+        if last and last["grade"] >= 3 and not overdue and (daily or target["days"] > 1):
             continue
-        score = (row["misses"] > 0, overdue, min(row["errors"], 4), -(row["mastery"] if row["mastery"] is not None else .5))
+        # 近期未通过、首次练习、到期巩固和临考回看，分别按题目自身记录判断。
+        bucket = (4 if last["grade"] <= 2 else 2 if overdue else 1) if last else 3
+        score = (bucket, e["score"] if not daily else 0, min(row["errors"], 4),
+                 -(row["mastery"] if row["mastery"] is not None else .5))
         if qid not in choose or score > choose[qid][0]:
             choose[qid] = (score, e)
     candidates = []
@@ -403,10 +413,10 @@ def exam_plan(conn, kg, subject, target, user_id, today):
         reason = f"第 {e['part']} 问" if e["part"].isdigit() else e["part"]
         if reason == "整题":
             reason = e["chapter"]
-        reason += f" · 该考点有 {topics[kid]['errors']} 道错题"
-        if topics[kid]["misses"]:
-            reason += "，近期自评有遗忘"
-        candidates.append((score, _task_from(q, kg, m, "考前复习", reason)))
+        if q.get("paper_item"):
+            reason = f"{e['chapter']} 第 {q['paper_item']['number']} 题 · {e['score']} 分"
+        kind = {4: "再次练习", 3: "首次练习", 2: "到期复习", 1: "考前回顾"}[score[0]]
+        candidates.append((score, _task_from(q, kg, m, kind, reason)))
     candidates.sort(key=lambda pair: pair[0], reverse=True)
     # 仅将有独立错误记录、范围内且有题可做的先修知识点前移。
     pending = defaultdict(list)
@@ -430,12 +440,12 @@ def exam_plan(conn, kg, subject, target, user_id, today):
     spent = 0
     tasks = list(done)
     for t in order:
-        if spent >= aim:
+        if spent >= aim or (daily and len(tasks) >= daily_limit):
             break
         if spent + t["minutes"] <= remaining:
             tasks.append(t)
             spent += t["minutes"]
     return {"date": today, "created_at": now_str(), "tasks": tasks,
-            "exam": {**target, "pending_minutes": demand, "missing": len(missing),
+            "exam": None if daily else {**target, "pending_minutes": demand, "missing": len(missing),
                      "unscheduled": max(0, demand - spent),
                      "shortage": max(0, demand - remaining - (days - 1) * target["minutes"])}}

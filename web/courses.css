@@ -1,0 +1,51 @@
+body.focus-mode .modal {overflow-y:auto;overscroll-behavior:contain}
+.co-sheet form {display:block}
+.co-wrap,.co-bank,.co-wrap .panel,.co-sheet,.co-name,.co-row {min-width:0;overflow-wrap:anywhere}
+.co-wrap h3,.co-sheet h3,.co-sheet h4 {margin:0;font-weight:600}
+.co-wrap h3,.co-sheet h3 {font-size:16px}
+.co-sheet h4 {margin:15px 0 7px;font-size:14px}
+.co-wrap p,.co-meta,.co-origin {color:var(--muted);font-size:13px;line-height:1.65}
+.co-wrap p {margin:9px 0 14px}
+#coMain {margin-top:18px}
+.co-sheets {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:16px;margin-bottom:16px}
+.co-home,.co-name,.co-tab {border:0;color:var(--txt);background:none;text-align:left;font:inherit}
+.co-home {width:100%;display:flex;align-items:center;gap:7px 16px;flex-wrap:wrap;padding:12px 0;border-top:1px solid var(--line)}
+.co-home:first-child {border:none}
+.co-home span {font-size:13px;color:var(--muted)}
+.co-home b {margin-right:auto}
+.co-home .meter {width:100%;height:5px}
+.co-name {display:grid;gap:4px;padding:0;line-height:1.6}
+.co-name:hover b,.co-home:hover b {color:var(--primary)}
+.co-tab {padding:6px 10px;border-radius:7px;font-size:13px;color:var(--txt-2)}
+.co-tab[aria-pressed="true"],.co-tab:hover {color:var(--primary-strong);background:var(--primary-soft);font-weight:600}
+.co-row {display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:16px;padding:15px 0;border-top:1px solid var(--line)}
+.co-row:last-child {padding-bottom:0}
+.co-filter {display:flex;gap:10px;margin:16px 0}
+.co-filter input {flex:1;min-width:150px}
+.co-filter select {max-width:50%}
+#coStatus {gap:5px;margin-bottom:12px}
+.co-bank {scroll-margin-top:82px}
+.co-recent {margin-top:16px}
+.co-recent summary,.co-context summary {color:var(--primary-strong);font-weight:550;cursor:pointer}
+.co-origin {margin:6px 0 10px;overflow-wrap:anywhere}
+.co-text {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.85;color:var(--txt);text-align:left;font-size:15px}
+.co-tips,.co-work,.co-context {border-radius:8px;background:var(--primary-tint);padding:13px 16px;margin:10px 0}
+.co-tips b {color:var(--primary-strong);font-size:14px}
+.co-tips .co-text,.co-context .co-text {font-size:14px;margin-top:5px}
+.co-sheet textarea,.co-notes {width:100%;padding:12px;margin-top:12px;border:1px solid var(--line-strong);background:var(--surface);color:var(--txt);border-radius:8px;resize:vertical;line-height:1.6;font:inherit}
+.co-clock,.co-scores {display:flex;flex-wrap:wrap;align-items:center;gap:10px;background:var(--surface);padding:10px 0}
+.co-clock {position:sticky;top:0;justify-content:space-between;font-variant-numeric:tabular-nums;border-bottom:1px solid var(--line);z-index:2}
+.co-scores label {display:flex;align-items:center;gap:6px;color:var(--txt-2);font-size:14px}
+.co-scores input {width:74px}
+.co-exercise {padding:20px 0;border-bottom:1px solid var(--line)}
+.co-sheet form>.st-tools {margin-top:16px}
+.co-diagram {display:block;background:var(--surface);color:var(--txt);border:1px solid var(--line);border-radius:9px;width:min(100%,470px);margin:12px auto}
+@media(max-width:640px) {
+  .co-filter {flex-direction:column}
+  .co-filter select {max-width:100%}
+  .co-row {grid-template-columns:minmax(0,1fr) auto;gap:8px}
+  .co-name {grid-column:1/-1}
+  .co-row .pill {justify-self:start}
+  .co-wrap .btn,.co-tab {min-height:38px}
+  .co-text {font-size:14px}
+}

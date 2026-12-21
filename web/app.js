@@ -18,6 +18,7 @@ const App = {
 
 const PAGES = {
   dashboard: { title: '首页', sub: '', render: renderDashboard },
+  courses: { title: '课程练习', sub: '', render: Courses.render },
   capture: { title: '题目录入', sub: '', render: renderCapture },
   diagnostics: { title: '错因验证', sub: '', render: renderDiagnostics },
   rubrics: { title: '文本评分', sub: '', render: renderRubrics },
@@ -119,7 +120,7 @@ function signIn() {
   const dialog = document.createElement('dialog');
   dialog.id='signIn';
   dialog.innerHTML=`<form class="form">
-    <h2>错题复习</h2>
+    <h2>课程备考</h2>
     <div class="field"><label for="loginCode">本机登录码</label>
       <input type="password" autocomplete="current-password" id="loginCode" required autofocus placeholder="输入本机账户的登录码">
     </div>
@@ -340,7 +341,7 @@ function setNav(page) {
   $('#pageTitle').textContent = cfg.title;
   const sub = $('#pageSub');
   if (sub) sub.textContent = cfg.sub || '';
-  document.title = `${cfg.title} · 错题复习`;
+  document.title = `${cfg.title} · 课程备考`;
 }
 
 async function route() {
@@ -429,7 +430,7 @@ async function renderDashboard(view) {
     <div class="task-item">
       <span class="task-index">${String(i + 1).padStart(2, '0')}</span>
       <div class="task-main">
-        <b>${esc(prettyMath(q.stem || ''))}</b>
+        <b>${esc(q.paper_item?.title || prettyMath(q.stem || '').slice(0,106))}</b>
         <div class="task-meta">
           ${q.kp_name ? `<span class="chip">${esc(q.kp_name)}</span>` : ''}
           ${q.subject ? `<span>${esc(q.subject)}</span>` : ''}
@@ -475,9 +476,10 @@ async function renderDashboard(view) {
       <div>
         <span class="eyebrow">${esc(s.today || todayStr())}</span>
         <h1>${total ? (remain ? `今天还有 ${remain} 项复习` : '今天的复习已完成') : '今天还没有复习安排'}</h1>
-        <p>${total ? `${s.exams?.length ? esc(s.exams.map(g=>g.subject).join("、"))+" · 考前计划 · " : ""}剩余约 ${Math.max(0, plan.minutes - plan.done_minutes)} 分钟` : (s.exams?.length?'当前考试范围内暂无可安排的个人错题。':'可以先录入一道错题。')}</p>
+        <p>${total ? `${s.exams?.length ? esc(s.exams.map(g=>g.subject).join("、"))+" · 考前计划 · " : ""}剩余约 ${Math.max(0, plan.minutes - plan.done_minutes)} 分钟` : (s.exams?.length?'当前考试范围内暂无可安排的个人题目。':'可先录入课程题目。')}</p>
       </div>
       <div class="dash-head-actions">
+        <a class="btn ghost" href="#/courses">课程练习</a>
         <a class="btn primary" href="#/review">${remain ? '开始复习' : '查看复习计划'}</a>
         <a class="btn ghost" href="#/capture">${I.camera} 录入题目</a>
       </div>
@@ -485,6 +487,7 @@ async function renderDashboard(view) {
 
     <div class="dash-grid">
       <div class="dash-main">
+        ${Courses.home(s.courses || [])}
         <section class="panel today-plan">
           <div class="panel-head">
             <h3>今日复习</h3>
@@ -495,7 +498,7 @@ async function renderDashboard(view) {
           ${taskRows ? `<div class="task-list">${taskRows}</div>` : empty(total ? '今天没有待完成的复习题' : '暂无今日复习任务')}
         </section>
 
-        ${Study.summary(s)}
+        ${s.study_counts?.length ? Study.summary(s) : ''}
         ${retests.length ? `<section class="panel">
           <div class="panel-head"><h3>已安排的复测</h3></div>
           <div class="diag-list">${diagRows(retests,'')}</div>
@@ -534,6 +537,7 @@ async function renderDashboard(view) {
       </div>
     </section>`;
 
+  $$('[data-course]',view).forEach(b=>b.onclick=()=>Courses.navigate(b.dataset.course));
   Study.bindHome(view,s);
   $$('[data-weak]', view).forEach(b => b.onclick = () => {
     const w = weak[Number(b.dataset.weak)];
@@ -549,12 +553,12 @@ async function renderCapture(view) {
   App.capture = { dataUrl: null, demo: null, capture: null, understanding: null, selected: new Set(), subject: '' };
   const st = App.state || await api('/api/state');
   App.state = st;
-  const subjectOptions = [...new Set([...(st.subjects || []), '数学', '物理'])].filter(Boolean);
+  const subjectOptions = [...new Set([...(st.courses || []).map(c=>c.subject), ...(st.subjects || []), '数学', '物理'])].filter(Boolean);
   view.innerHTML = `
     <div class="capture-grid">
       <section class="card capture-panel">
         <div>
-          <h2>添加一道错题</h2>
+          <h2>添加课程题目</h2>
           <p class="sub">上传图片、粘贴截图，或直接输入题干。</p>
         </div>
         <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="上传题目图片">
@@ -574,7 +578,7 @@ async function renderCapture(view) {
         </div>
         <div class="field">
           <label>题干文本</label>
-          <textarea id="manualText" placeholder="例如：已知二次函数 y=x²-4x+3，求它的顶点坐标及最小值。"></textarea>
+          <textarea id="manualText" placeholder="例如，写出二分查找的最坏时间复杂度并说明理由。"></textarea>
         </div>
         <div class="capture-actions">
           <button class="btn primary" id="recognizeBtn" disabled>开始识别</button>
@@ -588,7 +592,7 @@ async function renderCapture(view) {
               <label>从文件导入多道题 <span class="hint">TXT / MD / DOCX / PDF</span></label>
               <input type="file" id="importFile" accept=".txt,.md,.docx,.pdf,image/*">
               <div class="row wrap" style="margin-top:8px">
-                <select id="importType" style="width:110px"><option>错题</option><option>普通题</option><option>例题</option></select>
+                <select id="importType" style="width:110px"><option>普通题</option><option>例题</option><option>错题</option></select>
                 <button class="btn ghost sm" id="importBtn" disabled type="button">解析文件</button>
                 <span class="hint" id="importHint"></span>
               </div>
@@ -825,7 +829,7 @@ function renderUnderstanding(data) {
       </div>
       <div class="row" style="gap:12px">
         <div class="field" style="width:140px"><label>题目类型</label>
-          <select id="fQuestionType">${['错题', '普通题', '例题'].map((t) => `<option ${t === (u.question_type || '错题') ? 'selected' : ''}>${t}</option>`).join('')}</select>
+          <select id="fQuestionType">${['普通题', '例题', '错题'].map((t) => `<option ${t === (u.question_type || '普通题') ? 'selected' : ''}>${t}</option>`).join('')}</select>
         </div>
         <div class="field" style="flex:1"><label>错因类型</label>
           <select id="fType">${['概念性错误', '程序性错误', '计算性错误', '审题错误', '策略性错误', '表达性错误'].map((t) => `<option ${t === u.error_type ? 'selected' : ''}>${t}</option>`).join('')}</select>
@@ -943,12 +947,14 @@ function showSaved(res) {
       <div class="divider"></div>
       ${q.question_type === '错题' ? `<details class="dx-reference"><summary>相关知识点与先修路径</summary>${traceChainHtml(t)}</details>` : `<p>${esc(q.question_type)}已归入「${esc(q.kp_names.join('、'))}」。</p>`}
       <div class="row wrap" style="margin-top:16px">
-        <button class="btn primary" type="button" id="recordSaved">记录错问</button>
+        <button class="btn primary" type="button" id="learnSaved">课程练习</button>
+        <button class="btn ghost" type="button" id="recordSaved">记录错问</button>
         <a class="btn ghost" href="#/questions" data-nav="close">查看题库</a>
         <button class="btn ghost" data-nav="capture">再录一题</button>
         <a class="btn ghost" data-nav="close" href="#/study">学习分析</a>
       </div>
     </div>`);
+  $('#learnSaved').onclick=()=>{ closeModal(); Courses.navigate(q.subject); };
   $('#recordSaved').onclick=()=>Study.edit(q.id).catch(e=>toast(e.message,'err'));
 }
 
@@ -989,6 +995,7 @@ async function renderQuestions(view) {
         <option value="difficulty" ${App.filters.sort === 'difficulty' ? 'selected' : ''}>难度高到低</option>
         <option value="kp" ${App.filters.sort === 'kp' ? 'selected' : ''}>按知识点</option>
       </select>
+      <a class="btn ghost" href="#/courses">个人题目</a>
       <a class="btn primary" href="#/capture">+ 录入题目</a>
     </div>
     <div class="row" style="margin-bottom:10px"><span class="hint" id="qCount"></span><span class="hint">点击题目查看答案、记录错问或查找课件</span></div>
@@ -1134,12 +1141,13 @@ async function openQuestion(id) {
           ${(q.kp_details || []).map((k) => `<span class="chip">${esc(k.name)}</span>`).join('')}
         </div>
         <div class="structured-input">
-          <div class="q-detail">${esc(prettyMath(q.stem))}</div>
+          <div class="q-detail">${Courses.prompt(q)}</div>
           ${q.formulas && q.formulas.length ? `<div style="margin-top:10px">${q.formulas.map((f) => `<span class="chip mono">${esc(prettyMath(f))}</span>`).join('')}</div>` : ''}
           <div id="stQuestion"></div>
-          <details class="dx-reference"><summary>查看或编辑参考答案</summary>
+          ${q.paper_item ? `<details class="dx-reference"><summary>参考答案与解题要点</summary>${Courses.solution(q)}</details>`:''}
+          <details class="dx-reference"><summary>${q.paper_item?'编辑参考答案':'查看或编辑参考答案'}</summary>
           <div class="field"><label for="editedAnswer">参考答案 · ${esc(q.answer_status)}</label>
-            <textarea id="editedAnswer" maxlength="1800">${esc(q.answer||'')}</textarea>
+            <textarea id="editedAnswer" maxlength="${q.paper_item ? 8000 : 1800}">${esc(q.answer||'')}</textarea>
             <button class="btn ghost sm" id="editAnswer">保存答案</button></div>
           </details>
           ${q.diagnostic ? `<details class="dx-reference"><summary>可选练习 · 对照题</summary><div class="dx-actions">${diagnosticLink(q)}</div></details>` : ''}
@@ -1539,7 +1547,7 @@ async function renderReview(view) {
   const state = App.state || await api('/api/state');
   App.state = state;
   const subjects = state.subjects && state.subjects.length ? state.subjects : ['数学'];
-  const subject = subjects.includes(App.reviewSubject) ? App.reviewSubject : (state.exams?.[0]?.subject || state.study_counts?.[0]?.subject || subjects[0]);
+  const subject = subjects.includes(App.reviewSubject) ? App.reviewSubject : (state.exams?.[0]?.subject || state.courses?.[0]?.subject || state.study_counts?.[0]?.subject || subjects[0]);
   App.reviewSubject = subject;
   const data = await api(`/api/review/today?subject=${encodeURIComponent(subject)}`);
   const plan = data.plan || { tasks: [], total: 0, done: 0, remaining: 0, minutes: 0, progress: 0 };
@@ -1585,7 +1593,7 @@ async function renderReview(view) {
       <div class="plan-progress"><i style="width:${Math.max(0, Math.min(100, Number(plan.progress || 0) * 100)).toFixed(1)}%"></i></div>
       <div class="plan-list" id="planList">
         ${tasks.length ? tasks.map((t, i) => {
-          const raw = prettyMath(t.stem);
+          const raw = t.paper_item?.title || prettyMath(t.stem);
           const short = raw.length > 74 ? raw.slice(0, 74) + '…' : raw;
           return `<div class="plan-task ${t.done ? 'done' : ''}" data-q="${esc(t.question_id)}" data-kp="${esc(t.kp_id)}">
             <span class="pt-num">${String(i + 1).padStart(2, '0')}</span>
@@ -1603,7 +1611,7 @@ async function renderReview(view) {
               <button class="btn sm ${t.done ? 'ghost' : 'primary'}" data-start>${t.done ? '再看一遍' : '开始'}</button>
             </div>
           </div>`;
-        }).join('') : empty(plan.exam?'当前范围内暂无可复习的错题，请检查个人错题和参考答案。':'暂无今日任务')}
+        }).join('') : empty(plan.exam?'当前范围内没有待练习的个人题目，请检查章节和参考答案。':'暂无今日任务')}
       </div>
     </div>
 
@@ -1737,15 +1745,16 @@ function openTask(t) {
       <div class="row wrap" style="margin-bottom:10px">
         ${kindPill(t.kind)}
         ${difficultyBars(t.difficulty)}
-        ${t.personal || t.kind==='考前复习' ? '' : `<span class="pill">掌握 ${pct(t.mastery)}</span>`}
+        ${t.personal || t.paper_item || t.kind==='首次练习' ? '' : `<span class="pill">掌握 ${pct(t.mastery)}</span>`}
         ${t.error_type ? `<span class="pill">${esc(t.error_type)}</span>` : ''}
       </div>
       ${t.reason ? `<p class="pt-reason">${esc(t.reason)}</p>` : ''}
-      <div class="task-stem">${esc(prettyMath(t.stem))}</div>
+      <div class="task-stem">${Courses.prompt(t)}</div>
+      <textarea rows="3" class="co-notes" placeholder="作答草稿，关闭本题后清除。也可在纸上作答。" aria-label="作答草稿"></textarea>
       ${(t.formulas || []).length ? `<div class="task-formulas">${t.formulas.map((f) => `<span class="chip mono">${esc(prettyMath(f))}</span>`).join('')}</div>` : ''}
       <div class="divider"></div>
       <button class="btn ghost sm" id="showAnswerBtn">查看参考答案</button>
-      <div id="answerBox" class="answer-box" style="display:none">${t.verification ? `<p>${esc(t.verification)}</p>` : ''}${esc(prettyMath(t.answer || '暂无参考答案'))}</div>
+      <div id="answerBox" class="answer-box" style="display:none">${t.verification ? `<p>${esc(t.verification)}</p>` : ''}${Courses.solution(t)}</div>
       ${t.reference_url ? `<div class="action-box" style="margin-top:8px"><b>延伸阅读 · </b><a href="${esc(t.reference_url)}" target="_blank" rel="noreferrer">${esc(t.reference_title || t.reference_url)}</a></div>` : ''}
       <div class="divider"></div>
       <p class="tiny muted">做完后，按实际感受选择：</p>
@@ -1806,14 +1815,14 @@ function showTaskResult(r) {
    ========================================================= */
 async function renderReport(view) {
   view.innerHTML = `<div class="week-head">
-      <div><span class="pill violet">周诊断</span> <span class="tiny muted" id="reportTime"></span></div>
+      <div><span class="pill violet">学习周报</span> <span class="tiny muted" id="reportTime"></span></div>
       <div class="row">
         <select id="savedWeeks" aria-label="历史周报" class="btn ghost sm"><option value="">当前周报</option></select>
         <button class="btn ghost sm" id="refreshReport">${I.refresh} 重新生成</button>
         <a class="btn primary sm" href="/api/report/weekly?format=md" target="_blank">${I.doc} 导出 Markdown</a>
       </div>
     </div>
-    <div id="reportBody">${loading('正在生成诊断报告…')}</div>`;
+    <div id="reportBody">${loading('正在生成学习周报…')}</div>`;
 
   const draw = async (snapshot) => {
     const r = snapshot || await api('/api/report/weekly?ts=' + Date.now());
@@ -1822,12 +1831,15 @@ async function renderReport(view) {
     const s = r.summary;
     $('#reportBody').innerHTML = `
       <div class="diagnosis">${esc(r.diagnosis)}</div>
-      ${diagnosticStats(r.diagnostics)}
+      ${r.courses?.length?`<section class="panel section-gap"><div class="panel-head"><h3>课程进度</h3></div>
+        ${r.courses.map(c=>`<div class="co-home"><b>${esc(c.subject)}</b><span>已练 ${c.practiced} / ${c.total}</span><span>需巩固 ${c.practiced-c.passed} 题</span>
+        <span>待补答案 ${c.missing} 题</span>${meter(c.practiced/c.total,'var(--primary)')}</div>`).join('')}</section>`:''}
+      ${r.diagnostics?.runs?diagnosticStats(r.diagnostics):''}
       <div class="stat-grid" style="margin-top:16px">
         <div class="stat"><div class="label">近七天录入错题</div><div class="num">${s.new_questions}<small>道</small></div><div class="delta">${s.personal_errors == null ? `含样题共 ${s.total_questions} 道` : `个人累计 ${s.personal_errors} 道`}</div></div>
         <div class="stat green"><div class="label">完成复习</div><div class="num">${s.reviews_done}<small>次</small></div><div class="delta">${s.reviews_done ? `自评通过率 ${pct(s.accuracy)}` : '暂无自评记录'}</div></div>
-        <div class="stat amber"><div class="label">全图薄弱知识点</div><div class="num">${s.weak_count}<small>个</small></div><div class="delta">掌握度 &lt; ${pct(s.gate ?? .6)}</div></div>
-        <div class="stat violet"><div class="label">计划用时</div><div class="num">${s.planned_minutes}<small>分钟</small></div><div class="delta">全图平均掌握度 ${pct(s.mastery_avg)}</div></div>
+        <div class="stat amber"><div class="label">低于达标线的知识点</div><div class="num">${s.weak_count}<small>个</small></div><div class="delta">掌握度 &lt; ${pct(s.gate ?? .6)}</div></div>
+        <div class="stat violet"><div class="label">计划用时</div><div class="num">${s.planned_minutes}<small>分钟</small></div><div class="delta">平均掌握度 ${s.assessed===0?'暂无记录':pct(s.mastery_avg)}</div></div>
       </div>
       <div class="grid-2">
         <div class="card">
@@ -2179,7 +2191,7 @@ window.addEventListener('hashchange', route);
     if($('#signIn'))return;
     toast(e.message, 'err');
   }
-  if (!location.hash) location.hash = '#/dashboard';
+  if (!location.hash) location.hash = App.state?.courses?.length ? '#/dashboard' : '#/courses';
   await route();
 })();
 
