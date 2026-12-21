@@ -40,7 +40,7 @@ from cuoti import access
 from cuoti.core import db as dbmod
 
 access.configure()
-dbmod.init_db()
+dbmod.init_db(with_demo=True)
 from cuoti import app as appmod  # noqa: E402
 
 
@@ -98,7 +98,7 @@ def main():
     code, st = get_json("/api/state")
     check(
         "GET /api/state",
-        code == 200 and st["stats"]["questions"] == 150,
+        code == 200 and st["stats"]["questions"] == 161 and st["courses"][0]["total"] == 11,
         f"questions={st['stats']['questions']}",
     )
     check(
@@ -115,7 +115,7 @@ def main():
     code, kg = get_json("/api/kg")
     check(
         "GET /api/kg",
-        code == 200 and len(kg["nodes"]) == 84 and len(kg["edges"]) == 97,
+        code == 200 and len(kg["nodes"]) == 94 and len(kg["edges"]) == 97,
         f"nodes={len(kg['nodes'])}, edges={len(kg['edges'])}",
     )
 

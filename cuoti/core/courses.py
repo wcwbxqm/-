@@ -1,6 +1,7 @@
 """按个人档案导入课程题、整卷作答与逐问自评。"""
 from collections import Counter
 import json
+from pathlib import Path
 
 from . import quality, study
 from .db import USER_ID, get_question, now_str
@@ -32,7 +33,38 @@ def encode(data):
     return json.dumps(data, ensure_ascii=False)
 
 
-def import_course(conn, body):
+DEMO_FILE = Path(__file__).resolve().parents[1] / "resources" / "distributed_computing_2026.json"
+
+
+def install_demo(conn):
+    """将两份作业一次性录入当前档案，和其他个人题目使用同一套存储。"""
+    key = "distributed_computing_2026_v1"
+    if conn.execute("SELECT 1 FROM settings WHERE k=?", (key,)).fetchone():
+        return
+    body = json.loads(DEMO_FILE.read_text(encoding="utf-8"))
+    # 同名试卷若已有不同题目，整套示例另用卷名，不覆盖用户原卷。
+    existing = {}
+    for paper, number, stem in conn.execute(
+        """SELECT i.paper,i.number,q.stem FROM paper_items i JOIN questions q ON q.id=i.qid
+           WHERE i.subject=?""", (body["subject"],)
+    ):
+        existing.setdefault(paper, {})[number] = stem
+    for paper in {q["paper"] for q in body["questions"]} & existing.keys():
+        items = [q for q in body["questions"] if q["paper"] == paper]
+        expected = {q["number"]: (q.get("context", "") + "\n\n" + q["stem"]).strip() for q in items}
+        if any(expected.get(n) != stem for n, stem in existing[paper].items()):
+            name = paper + "（示例）"
+            index = 2
+            while name in existing:
+                name = f"{paper}（示例 {index}）"
+                index += 1
+            for item in items:
+                item["paper"] = name
+    import_course(conn, body, demo=True)
+    conn.execute("INSERT INTO settings(k,v) VALUES(?, '1')", (key,))
+
+
+def import_course(conn, body, *, demo=False):
     """按卷名和原题号去重。在调用者事务内执行，任何冲突均不覆盖旧答案。"""
     checked = study.checked
     sub = checked(body.get("subject"), 40, True)
@@ -75,8 +107,22 @@ def import_course(conn, body):
             if old[0] != stem:
                 raise ValueError(f"{paper} 第 {num} 题与已有题目冲突。请核对卷名和题号")
             continue
-        if quality.exact(conn, sub, stem):
+        match = quality.exact(conn, sub, stem)
+        if match and not demo:
             raise ValueError(f"{paper} 第 {num} 题已有相同题干，请先核对")
+        if match and demo:
+            # 单独录入过的原题沿用原编号、作答和笔记，仅补足缺失内容及卷内位置。
+            qid = match["id"]
+            reused = conn.execute("""UPDATE questions SET
+                answer=CASE WHEN trim(coalesce(answer,''))='' THEN ? ELSE answer END,
+                analysis=CASE WHEN trim(coalesce(analysis,''))='' THEN ? ELSE analysis END
+                WHERE id=? AND source='user' AND stem=?
+                  AND NOT EXISTS(SELECT 1 FROM paper_items WHERE qid=?)""",
+                (answer, analysis, qid, stem, qid))
+            if reused.rowcount:
+                conn.execute("INSERT INTO paper_items VALUES(?,?,?,?,?)", (qid, sub, paper, num, encode(detail)))
+                inserted += 1
+                continue
         kid = insert_node(conn, sub, topic, paper, detail["title"], [detail["title"], detail["kind"]])
         current += 1
         qid = f"Q{current:03d}"

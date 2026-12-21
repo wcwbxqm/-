@@ -1217,7 +1217,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     for uid in access.configure():
         access.profile.set(uid)
-        init_db()
+        init_db(with_demo=True)
     with access.Server(("127.0.0.1", 8787), Handler) as server:
         lan = ai_api.start_background("0.0.0.0", 8788)
         print("错题溯源 http://127.0.0.1:8787", flush=True)
