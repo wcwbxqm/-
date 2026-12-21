@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 from cuoti import access
 from cuoti.core import db, report, seed_kg, study, trace
 from cuoti.core.kg import KnowledgeGraph
-from cuoti.core.plan import get_plan
+from cuoti.core.plan import get_plan, task_for_record
 from cuoti.core.scheduler import bkt_update, fsrs_retrievability, fsrs_update, initial_state, interval_for
 
 RNG = random.Random(20261221)
@@ -43,18 +43,17 @@ def backup_database(path: Path) -> Path:
 
 def update_created_dates(conn, start: date, today: date):
     seed_ids = [r[0] for r in conn.execute("SELECT id FROM questions WHERE source='seed' ORDER BY id")]
-    # 内置课程题在暑期整理进题库，先于长期使用记录。
+    # 题目创建时间落在本次模拟周期内，避免复习记录早于题目出现。
     for i, qid in enumerate(seed_ids):
-        day = start - timedelta(days=55) + timedelta(days=round(i * 46 / max(1, len(seed_ids) - 1)))
+        day = start - timedelta(days=9) + timedelta(days=round(i * 7 / max(1, len(seed_ids) - 1)))
         stamp = f"{day.isoformat()} {20 + (i % 3):02d}:{(i * 7) % 60:02d}:00"
         conn.execute("UPDATE questions SET created_at=? WHERE id=?", (stamp, qid))
+    window = max(1, (today - start).days - 9)
     for subject in ("分布式计算", "计算机图形学"):
         rows = [r[0] for r in conn.execute(
             "SELECT id FROM questions WHERE source='user' AND subject=? ORDER BY id", (subject,))]
         for i, qid in enumerate(rows):
-            day = start + timedelta(days=18 + i * 6)
-            if day > today - timedelta(days=8):
-                day = today - timedelta(days=8) - timedelta(days=len(rows) - i)
+            day = start + timedelta(days=2 + round(i * window / max(1, len(rows) - 1)))
             stamp = f"{day.isoformat()} {20 + (i % 2):02d}:{(i * 11) % 60:02d}:00"
             conn.execute("UPDATE questions SET created_at=? WHERE id=?", (stamp, qid))
 
@@ -189,7 +188,8 @@ def simulate_course_results(conn, today: date):
             tuple(qid for qid, _ in items),
         )]
         latest_q = max(date.fromisoformat(s[:10]) for s in stamps) if stamps else today
-        result_day = min(today, max(latest_q + timedelta(days=2), today - timedelta(days=11 + idx * 9)))
+        result_day = min(today, max(latest_q + timedelta(days=2),
+                                   today - timedelta(days=8 + idx * 4)))
         score = 0
         total = 0
         responses = {}
@@ -237,7 +237,7 @@ def simulate_plan(conn, kg):
         get_plan(conn, kg, subject=subject, max_questions=4)
 
 
-def generate_reports(conn, kg, today: date, weeks=12):
+def generate_reports(conn, kg, today: date, weeks=5):
     original_dt, original_now = report.datetime, report.now_str
     try:
         for i in range(weeks):
@@ -290,12 +290,23 @@ def apply(conn, kg, start: date, today: date):
                 {"id": row["id"], "subject": row["subject"], "created": created})
     review_count = simulate_reviews(conn, kg, kg_questions, start, today)
     conn.commit()
+    # 今日已完成任务需要完整 payload，计划重组时会读取题干和用时。
+    for row in conn.execute(
+        "SELECT f.qid,f.subject,q.kp_primary AS kp_id FROM finished f "
+        "JOIN questions q ON q.id=f.qid WHERE f.day=?", (today.isoformat(),)
+    ).fetchall():
+        task = task_for_record(conn, kg, row["qid"], row["kp_id"], row["subject"])
+        if task:
+            conn.execute("UPDATE finished SET payload=? WHERE day=? AND qid=?",
+                         (json.dumps(task, ensure_ascii=False), today.isoformat(), row["qid"]))
+    conn.commit()
     paper_results = simulate_course_results(conn, today)
     study_goals(conn, kg, today)
     conn.commit()
     simulate_plan(conn, kg)
     conn.commit()
-    generate_reports(conn, kg, today)
+    days = max(1, (today - start).days + 1)
+    generate_reports(conn, kg, today, weeks=max(4, min(12, (days + 6) // 7)))
     generate_traces(conn, kg)
     conn.execute("INSERT OR REPLACE INTO settings VALUES('usage_sim_v1',?)", (db.now_str(),))
     conn.commit()
@@ -305,7 +316,7 @@ def apply(conn, kg, start: date, today: date):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true", help="确认写入当前档案")
-    ap.add_argument("--days", type=int, default=120)
+    ap.add_argument("--days", type=int, default=30)
     args = ap.parse_args()
     if not args.apply:
         print("这是演示数据写入脚本。确认备份并修改当前档案后，请加 --apply。")
