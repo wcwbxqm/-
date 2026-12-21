@@ -170,13 +170,15 @@ class CourseTest(unittest.TestCase):
             self.c.execute("INSERT INTO seen VALUES('数学','fingerprint','Q011')")
         db.init_db(self.path)
         db.init_db(self.path)
-        self.assertIsNone(db.get_question(self.c,"Q011"))
+        for qid in ("Q011", "Q012", "Q013", "Q200"):
+            self.assertIsNone(db.get_question(self.c, qid))
+        self.assertEqual(self.c.execute(
+            "SELECT count(*) FROM study_notes WHERE qid IN ('Q011','Q012','Q013','Q200')"
+        ).fetchone()[0], 0)
         self.assertIsNone(self.c.execute("SELECT 1 FROM seen WHERE qid='Q011'").fetchone())
-        self.assertEqual(study.notes(self.c, "Q012")[0]["work"], "原作答")
-        self.assertEqual(db.get_question(self.c,"Q013")["answer"], "我的修改")
-        self.assertEqual(db.get_question(self.c,"Q013")["source"], "user")
-        self.assertEqual(db.get_question(self.c, "Q200")["source"], "user")
-        self.assertTrue(KnowledgeGraph.load(self.c).has("gs_hanshu"))
+        self.assertTrue(self.c.execute(
+            "SELECT 1 FROM knowledge_points WHERE id='gs_hanshu'").fetchone())
+        self.assertFalse(KnowledgeGraph.load(self.c).has("gs_hanshu"))
         self.assertEqual(self.c.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_import_not_mistakes_or_practice(self):

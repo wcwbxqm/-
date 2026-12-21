@@ -52,6 +52,19 @@ class StudyTests(unittest.TestCase):
         self.addCleanup(self.c.close)
         self.kg = KnowledgeGraph.load(self.c)
 
+    def test_every_subject_lists_all_course_questions(self):
+        for subject in ("数学", "物理", "数据结构", "分布式计算"):
+            plan = get_plan(self.c, self.kg, subject=subject)
+            expected = self.c.execute(
+                "SELECT count(*) FROM questions WHERE subject=?", (subject,)
+            ).fetchone()[0]
+            self.assertEqual(len(plan["course_items"]), expected)
+        math = get_plan(self.c, self.kg, subject="数学")["course_items"]
+        seed_item = next(q for q in math if q["qid"] == "Q001")
+        task = task_for_record(self.c, self.kg, seed_item["qid"], seed_item["kp"], "数学")
+        self.assertTrue(task["personal"])
+        self.assertTrue(task["stem"])
+
     def note(self, qid="Q139", part="第 2 问", kp=ARRAY, **kwargs):
         body = dict(qid=qid, part=part, kp=kp, work="1000 × 4", correction="移动 999 个")
         body.update(kwargs)
@@ -161,7 +174,7 @@ class StudyTests(unittest.TestCase):
                        lambda: self.exam(minutes=1), lambda: self.exam(days=-1),
                        lambda: self.exam(chapters=["无关章节"]),
                        lambda: task_for_record(self.c, self.kg, "Q139", ARRAY, SUBJECT),
-                       lambda: task_for_record(self.c, self.kg, "Q039", COMPLEXITY, SUBJECT)):
+                       lambda: task_for_record(self.c, self.kg, "Q039", ARRAY, SUBJECT)):
             with self.assertRaises(ValueError):
                 action()
 

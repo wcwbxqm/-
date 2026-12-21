@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import sqlite3
@@ -206,57 +205,30 @@ def init_db(db_path: Path | str | None = None, reset: bool = False, *, with_demo
 
 
 def _retire_high_school_samples(conn):
-    """旧档案只清理原有的二十道高中样题，保留用户录入或已作个人批注的内容。"""
-    if conn.execute("SELECT 1 FROM settings WHERE k='course_bank_v1'").fetchone():
+    """删除所有关联高中知识点的题目及其学习记录；高中知识点作为先修仍保留。"""
+    high = {row[0] for row in conn.execute("SELECT id FROM knowledge_points WHERE stage='高中'")}
+    if not high:
         return
-    # 原始参考答案的摘要。旧版本允许单独编辑答案，未写错问笔记时也要保留这些改动。
-    originals = {
-        "Q011": "3eacc95bd9333bb8",
-        "Q012": "599fdce086f76978",
-        "Q013": "b851d3c2cab4c84a",
-        "Q014": "753c67603e26befa",
-        "Q015": "4f9f070c9bd36a05",
-        "Q016": "4f980607a086b220",
-        "Q017": "f5ca38f748a1d6ea",
-        "Q018": "ca850e3911b0d6d3",
-        "Q019": "29c024280db01e9e",
-        "Q020": "7374730d1fa1fc6c",
-        "Q021": "5ff85cf9c29730c2",
-        "Q022": "aa52d2548dba1646",
-        "Q023": "4cf815b83dd31d35",
-        "Q024": "a8a39f780ca0771f",
-        "Q025": "94a4c2c24fe53f29",
-        "Q026": "2f52f347e795e9a5",
-        "Q027": "1cc96fa5c7cdc41d",
-        "Q028": "2c624232cdd22177",
-        "Q029": "6cb4e79bf0ca7480",
-        "Q030": "8bea24910e55d605",
-    }
+    question_ids = []
+    for row in conn.execute("SELECT id,kp_primary,kp_tags FROM questions"):
+        try:
+            tags = json.loads(row["kp_tags"] or "[]")
+        except (TypeError, json.JSONDecodeError):
+            tags = []
+        if row["kp_primary"] in high or any(tag in high for tag in tags if isinstance(tag, str)):
+            question_ids.append(row["id"])
+    if not question_ids:
+        return
     with conn:
-        for row in conn.execute("""
-            SELECT q.id, q.answer FROM questions q JOIN knowledge_points k ON k.id=q.kp_primary
-            WHERE q.source='seed' AND k.stage='高中' AND q.id BETWEEN 'Q011' AND 'Q030'
-        """).fetchall():
-            qid, answer = row
-            if qid not in originals:
-                continue
-            edited = answer and hashlib.sha256(answer.encode()).hexdigest()[:16] != originals[qid]
-            used = any(conn.execute(sql, (qid,)).fetchone() for sql in (
-                "SELECT 1 FROM study_notes WHERE qid=?",
-                "SELECT 1 FROM reviews WHERE question_id=?",
-                "SELECT 1 FROM traces WHERE question_id=?",
-                "SELECT 1 FROM finished WHERE qid=?",
-                "SELECT 1 FROM diagnostic_runs WHERE qid=?",
-                "SELECT 1 FROM paper_items WHERE qid=?",
-            ))
-            if edited or used:
-                conn.execute("UPDATE questions SET source='user',question_type='普通题' WHERE id=?", (qid,))
-                continue
-            for table in ("qterms", "seen", "finished"):
-                conn.execute(f"DELETE FROM {table} WHERE qid=?", (qid,))
-            conn.execute("DELETE FROM questions WHERE id=?", (qid,))
+        for table, column in (
+            ("qterms", "qid"), ("seen", "qid"), ("finished", "qid"),
+            ("study_notes", "qid"), ("paper_items", "qid"), ("diagnostic_runs", "qid"),
+            ("reviews", "question_id"), ("traces", "question_id"),
+        ):
+            conn.executemany(f"DELETE FROM {table} WHERE {column}=?",
+                             [(qid,) for qid in question_ids])
+        conn.executemany("DELETE FROM questions WHERE id=?", [(qid,) for qid in question_ids])
         conn.execute("DELETE FROM plans")
-        conn.execute("INSERT INTO settings VALUES('course_bank_v1','1')")
 
 
 def _split_408_courses(conn: sqlite3.Connection) -> None:

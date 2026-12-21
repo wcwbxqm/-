@@ -146,9 +146,9 @@ def records(conn, kg, subject, include_all=False):
         yield item
 
 
-def personal_items(conn, kg, subject):
-    """个人题目按原题去重。列表不返回答案，单独练习仍校验题号与考点。"""
-    rows = conn.execute("""
+def personal_items(conn, kg, subject, include_bank=False):
+    """按原题去重。默认只列个人题目；include_bank 时包含内置样题等全部题库题目。"""
+    rows = conn.execute(f"""
         SELECT q.id,q.question_type,q.kp_primary,q.source,substr(q.stem,1,90) short,
                trim(coalesce(q.answer,''))<>'' ready,i.paper,i.number,i.detail,r.grade,
                n.kp note_kp
@@ -157,7 +157,7 @@ def personal_items(conn, kg, subject):
         LEFT JOIN study_notes n ON n.qid=q.id
         LEFT JOIN reviews r ON r.id=(SELECT MAX(x.id) FROM reviews x
                                      WHERE x.user_id=? AND x.question_id=q.id)
-        WHERE q.subject=? AND (q.source='user' OR n.qid IS NOT NULL)
+        WHERE q.subject=? {'' if include_bank else "AND (q.source='user' OR n.qid IS NOT NULL)"}
         ORDER BY i.paper IS NULL,i.paper,i.number,q.created_at DESC,q.id,n.rowid
     """, (USER_ID, subject))
     items = {}

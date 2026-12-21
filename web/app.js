@@ -1572,7 +1572,7 @@ async function renderReview(view) {
     </a>`).join('') : '';
   view.innerHTML = `
     <div class="review-head" style="margin-bottom:14px">
-      <div><h3>复习安排</h3><p class="hint">${course.length ? esc(subject)+' · 个人题目 '+course.length+' 道' : '按记忆状态和先修关系排列'}</p></div>
+      <div><h3>复习安排</h3><p class="hint">${course.length ? esc(subject)+' · 课程题目 '+course.length+' 道' : '按记忆状态和先修关系排列'}</p></div>
       <div class="seg" id="rSeg">
         ${subjects.map((s) => `<button type="button" data-v="${esc(s)}" class="${subject === s ? 'on' : ''}">${esc(s)}</button>`).join('')}
       </div>
@@ -1593,7 +1593,6 @@ async function renderReview(view) {
       <div class="review-head" style="margin-bottom:8px">
         <h3>今日题目 · ${esc(subject)}</h3>
         <span class="pill cyan">${plan.done}/${plan.total}</span>
-        <span class="hint">${plan.generated_at ? '计划生成于 ' + esc(plan.generated_at.slice(11, 16)) : ''}</span>
         <span class="spacer"></span>
         ${plan.remaining ? '<button class="btn primary sm" id="continueReview" type="button">继续复习</button>' : ''}
         <button class="btn ghost sm" id="replanBtn" type="button">重新规划</button>
@@ -1666,7 +1665,12 @@ async function renderReview(view) {
 
   Study.bindReview(view,subject);
   if (extra.length) {
-    $('#allCourseQuestions',view).onclick = () => Courses.navigate(subject);
+    $('#allCourseQuestions',view).onclick = () => {
+      App.filters.subject = subject;
+      App.filters.kp = '';
+      App.filters.q = '';
+      location.hash = '#/questions';
+    };
     $$('[data-other-info]',view).forEach(b => b.onclick = () => openQuestion(extra[b.dataset.otherInfo].qid));
     $$('[data-other-start]',view).forEach(b => b.onclick = async () => {
       const q = extra[b.dataset.otherStart];

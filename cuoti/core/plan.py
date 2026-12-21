@@ -321,7 +321,7 @@ def get_plan(
         t["done"] = t["question_id"] in done_ids
     # 今日任务受每日预算限制。完整清单实时读取，避免重用旧计划时漏掉刚录入的题。
     from .study import personal_items
-    course_items = personal_items(conn, kg, subject) if subject else []
+    course_items = personal_items(conn, kg, subject, include_bank=True) if subject else []
     scheduled = {t["question_id"] for t in tasks}
     scope = (payload.get("exam") or {}).get("chapters") or []
     for item in course_items:
@@ -353,7 +353,7 @@ def task_for_record(conn, kg, qid, kid, subject):
     """从个人题目发起单独复习，题目及考点始终在服务端配对。"""
     from .study import question
     q = question(conn, subject, qid)
-    if not ((q["source"] == "user" and q["kp_primary"] == kid) or
+    if not ((q["source"] in ("user", "seed") and q["kp_primary"] == kid) or
             conn.execute("SELECT 1 FROM study_notes WHERE qid=? AND kp=?", (qid, kid)).fetchone()):
         raise ValueError("请从本课程的个人题目开始练习")
     if not q["answer"].strip():
