@@ -1,85 +1,116 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>错题溯源 · 自适应复习</title>
-<meta name="description" content="错题录入、知识图谱溯源与自适应复习">
-<link rel="stylesheet" href="/styles.css?v=33">
-<link rel="stylesheet" href="/diagnostics.css?v=4">
-<link rel="stylesheet" href="/rubric.css?v=4">
+<title>错因验证 · 自适应复习</title>
+<meta name="description" content="错题录入、错因验证、知识图谱与自适应复习">
+<script src="/theme.js?v=1"></script>
+<link rel="stylesheet" href="/styles.css?v=38">
+<link rel="stylesheet" href="/diagnostics.css?v=9">
+<link rel="stylesheet" href="/rubric.css?v=9">
 </head>
 <body>
-<div class="app">
-  <aside class="sidebar" id="sidebar">
-    <div class="brand">
-      <div class="logo">溯</div>
-      <div class="brand-text">
-        <h1>错题溯源</h1>
-      </div>
+<div class="app" id="app">
+  <aside class="sidebar" id="sidebar" aria-label="主导航">
+    <div class="brand-row">
+      <a class="brand" href="#/dashboard" aria-label="返回首页">
+        <span class="logo" aria-hidden="true">验</span>
+        <span class="brand-text">
+          <b>错因验证</b>
+          <small>自适应复习</small>
+        </span>
+      </a>
+      <button class="icon-btn sidebar-toggle" id="sidebarToggle" type="button" aria-label="折叠侧栏" aria-expanded="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+      </button>
     </div>
 
     <nav class="nav" id="nav">
-      <a class="nav-item active" href="#/dashboard" data-page="dashboard">
-        <svg viewBox="0 0 24 24"><path d="M4 13h6V4H4v9Zm0 7h6v-4H4v4Zm10 0h6v-9h-6v9Zm0-16v4h6V4h-6Z"/></svg>
-        <span>概览</span>
-      </a>
-      <a class="nav-item" href="#/capture" data-page="capture">
-        <svg viewBox="0 0 24 24"><path d="M4 7h3l2-2h6l2 2h3v12H4V7Zm8 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/></svg>
-        <span>题目录入</span>
-      </a>
-      <a class="nav-item" href="#/diagnostics" data-page="diagnostics">
-        <svg viewBox="0 0 24 24"><path d="M4 3h6v2H6v5h4v2H6v5h4v2H4zm9 3 2-2 2 2 3-3 1.4 1.4L17 9l-4-3zm.5 8 1.5-1.5 2.5 2.5 2.5-2.5 1.5 1.5-2.5 2.5 2.5 2.5-1.5 1.5-2.5-2.5-2.5 2.5-1.5-1.5 2.5-2.5z"/></svg>
-        <span>错因验证</span>
-      </a>
-      <a class="nav-item" href="#/rubrics" data-page="rubrics">
-        <svg viewBox="0 0 24 24"><path d="M5 3h14v18H5V3Zm3 4h8v2H8V7Zm0 4h8v2H8v-2Zm0 4h5v2H8v-2Z"/></svg>
-        <span>文本评分</span>
-      </a>
-      <a class="nav-item" href="#/questions" data-page="questions">
-        <svg viewBox="0 0 24 24"><path d="M5 3h11l3 3v15H5V3Zm3 5h6v2H8V8Zm0 4h8v2H8v-2Zm0 4h5v2H8v-2Z"/></svg>
-        <span>题库</span>
-      </a>
-      <a class="nav-item" href="#/graph" data-page="graph">
-        <svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 1 1 5.83V11h3.17A3 3 0 1 1 19 15a3 3 0 0 1-2.83-2H13v2.17A3 3 0 1 1 8.83 18 3 3 0 0 1 8 15.17V13H5.83A3 3 0 1 1 5 9.17h3V8.83A3 3 0 0 1 12 3Z"/></svg>
-        <span>溯源图谱</span>
-      </a>
-      <a class="nav-item" href="#/review" data-page="review">
-        <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 1-9.95 11H4.1A8 8 0 1 0 12 4v3L7 3.5 12 0v2Zm1 5v5.4l4.2 2.5-1 1.7-5.2-3.1V7h2Z"/></svg>
-        <span>复习计划</span>
-      </a>
-      <a class="nav-item" href="#/report" data-page="report">
-        <svg viewBox="0 0 24 24"><path d="M6 2h9l5 5v15H6V2Zm2 9h8v2H8v-2Zm0 4h8v2H8v-2Zm6-8h4l-4-4v4Z"/></svg>
-        <span>诊断报告</span>
-      </a>
-      <a class="nav-item" href="#/bench" data-page="bench">
-        <svg viewBox="0 0 24 24"><path d="M4 19h16v2H4v-2Zm1-4h3v3H5v-3Zm5-5h3v8h-3V10Zm5-4h3v12h-3V6Z"/></svg>
-        <span>开发自查</span>
-      </a>
+      <div class="nav-group">
+        <span class="nav-label">学习</span>
+        <a class="nav-item active" href="#/dashboard" data-page="dashboard" title="首页">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6.5h5V21"/></svg>
+          <span>首页</span>
+        </a>
+        <a class="nav-item" href="#/capture" data-page="capture" title="题目录入">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="15" rx="2"/><circle cx="12" cy="13" r="3.2"/><path d="M8 5l1.4-2h5.2L16 5"/></svg>
+          <span>题目录入</span>
+        </a>
+        <a class="nav-item" href="#/questions" data-page="questions" title="我的题库">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 5.5v16"/><path d="M8 8h8M8 12h6"/></svg>
+          <span>我的题库</span>
+        </a>
+        <a class="nav-item" href="#/review" data-page="review" title="复习计划">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18"/><path d="m8.5 15 2.2 2.2L15 12.8"/></svg>
+          <span>复习计划</span>
+        </a>
+      </div>
+
+      <div class="nav-group">
+        <span class="nav-label">分析</span>
+        <a class="nav-item" href="#/diagnostics" data-page="diagnostics" title="错因验证">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6"/><path d="M10 3v5.5L5.7 17A2.2 2.2 0 0 0 7.6 20h8.8a2.2 2.2 0 0 0 1.9-3L14 8.5V3"/><path d="m8.5 15 2.1 2.1L15 13"/></svg>
+          <span>错因验证</span>
+        </a>
+        <a class="nav-item" href="#/rubrics" data-page="rubrics" title="文本评分">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h10l4 4v14H5z"/><path d="M15 3v4h4"/><path d="M8 11h8M8 15h6"/></svg>
+          <span>文本评分</span>
+        </a>
+        <a class="nav-item" href="#/graph" data-page="graph" title="知识图谱">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="7" r="2.2"/><circle cx="12" cy="17" r="2.2"/><path d="m7.8 5.6 8.2.8M7 7.7l3.7 7.1M16.8 8.8l-3.5 6.3"/></svg>
+          <span>知识图谱</span>
+        </a>
+        <a class="nav-item" href="#/report" data-page="report" title="学习报告">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+          <span>学习报告</span>
+        </a>
+      </div>
+
+      <div class="nav-group" data-dev>
+        <span class="nav-label">开发</span>
+        <a class="nav-item" href="#/bench" data-page="bench" title="开发自查">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>
+          <span>开发自查</span>
+        </a>
+      </div>
     </nav>
 
     <div class="side-foot">
-      <div class="llm-badge" id="llmBadge">
-        <span class="dot"></span><span class="llm-text">读取服务状态…</span>
+      <div class="llm-badge" id="llmBadge" title="当前使用的解析方式">
+        <span class="dot"></span><span class="llm-text">读取服务…</span>
       </div>
-      <button class="side-btn" id="settingsBtn">
-        <svg viewBox="0 0 24 24"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Zm9 4-2.1-.6a7 7 0 0 0-.7-1.7l1.1-1.9-1.4-1.4-1.9 1.1a7 7 0 0 0-1.7-.7L12 5l-.6 2.1a7 7 0 0 0-1.7.7L7.8 6.7 6.4 8.1l1.1 1.9a7 7 0 0 0-.7 1.7L4.7 12l.6 2.1a7 7 0 0 0 .7 1.7l-1.1 1.9 1.4 1.4 1.9-1.1a7 7 0 0 0 1.7.7L12 19l2.1-.6a7 7 0 0 0 1.7-.7l1.9 1.1 1.4-1.4-1.1-1.9a7 7 0 0 0 .7-1.7L21 12Z"/></svg>
-        设置
+      <a class="side-link" href="#/profile" data-page="profile">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+        <span>用户档案</span>
+      </a>
+      <button class="side-link" id="settingsBtn" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+        <span>设置</span>
       </button>
     </div>
   </aside>
 
+  <div class="sidebar-scrim" id="sidebarScrim"></div>
+
   <main class="main">
     <header class="topbar">
-      <div class="page-heading">
-        <h2 id="pageTitle">概览</h2>
-              </div>
-      <div class="top-actions">
-        <div class="today" id="todayLabel"></div>
-        <div class="user-chip">
-          <span class="avatar" id="avatar">学</span>
-          <div><b id="profileName">学习档案</b></div>
+      <div class="topbar-left">
+        <button class="icon-btn mobile-nav" id="mobileNav" type="button" aria-label="打开导航">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <div class="page-heading">
+          <h2 id="pageTitle">首页</h2>
+          <p id="pageSub"></p>
         </div>
+      </div>
+      <div class="top-actions">
+        <button class="icon-btn" id="themeToggle" type="button" aria-label="切换深色模式" title="切换主题"></button>
+        <span class="today" id="todayLabel"></span>
+        <a class="user-chip" href="#/profile" id="userChip">
+          <span class="avatar" id="avatar">学</span>
+          <span class="user-chip-text"><b id="profileName">学习档案</b></span>
+        </a>
       </div>
     </header>
     <div id="view" class="view"></div>
@@ -88,39 +119,8 @@
 
 <div class="toast-wrap" id="toastWrap"></div>
 <div class="modal-root" id="modalRoot"></div>
-<script src="/diagnostics.js?v=9"></script>
-<script src="/rubric.js?v=7"></script>
-<script src="/app.js?v=35"></script>
+<script src="/diagnostics.js?v=14"></script>
+<script src="/rubric.js?v=12"></script>
+<script src="/app.js?v=40"></script>
 </body>
 </html>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

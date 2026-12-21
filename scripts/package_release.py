@@ -18,6 +18,7 @@ FILES = [
     "requirements-formula.txt",
     "requirements-semantic.txt",
     "web/index.html",
+    "web/theme.js",
     "web/app.js",
     "web/diagnostics.js",
     "web/diagnostics.css",

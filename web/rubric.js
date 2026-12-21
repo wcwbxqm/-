@@ -65,8 +65,7 @@ function rbHome(root, data) {
       ${data.runs.length ? data.runs.map(rbRecord).join('') : '<p>还没有文本评分记录。</p>'}
       <div class="divider"></div>
       <h3>使用范围</h3>
-      <p>文本评分使用模型判断答案是否达到评分要点。它适合概念解释、证明思路和简答题，不用于数值信息增益判断。</p>
-      <p>评分不会更新知识点掌握度，也不能代替教师复核。</p>
+      <p>模型按评分要点判断文字答案，不更新知识点掌握度，需人工复核。</p>
     </aside>
   </div>`;
   $('#rbExtend', root).onclick = () => rbOpenExtend(root, data);

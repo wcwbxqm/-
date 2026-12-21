@@ -1,7 +1,7 @@
 'use strict';
 
 /* =========================================================
-   错题溯源 · 前端单页应用（原生 JS，无构建、无外部依赖）
+   错因验证 · 自适应复习（原生 JS，无构建、无外部依赖）
    ========================================================= */
 
 const DEV = new URLSearchParams(location.search).has('dev');
@@ -16,17 +16,16 @@ const App = {
   timers: [],
 };
 
-const CHART_COLORS = ['#8fb4d9', '#9b91b8', '#b99b6b', '#7f9f8a', '#b07f7f', '#7f93a8'];
-
 const PAGES = {
-  dashboard: { title: '概览', sub: '', render: renderDashboard },
+  dashboard: { title: '首页', sub: '', render: renderDashboard },
   capture: { title: '题目录入', sub: '', render: renderCapture },
   diagnostics: { title: '错因验证', sub: '', render: renderDiagnostics },
   rubrics: { title: '文本评分', sub: '', render: renderRubrics },
-  questions: { title: '题库', sub: '', render: renderQuestions },
-  graph: { title: '溯源图谱', sub: '', render: renderGraph },
+  questions: { title: '我的题库', sub: '', render: renderQuestions },
+  graph: { title: '知识图谱', sub: '', render: renderGraph },
   review: { title: '复习计划', sub: '', render: renderReview },
-  report: { title: '诊断报告', sub: '', render: renderReport },
+  report: { title: '学习报告', sub: '', render: renderReport },
+  profile: { title: '用户档案', sub: '', render: renderProfile },
   bench: { title: '开发自查', sub: '', render: renderBench },
 };
 
@@ -119,7 +118,7 @@ function signIn() {
   const dialog = document.createElement('dialog');
   dialog.id='signIn';
   dialog.innerHTML=`<form class="form">
-    <h2>错题溯源</h2>
+    <h2>错因验证</h2>
     <div class="field"><label for="loginCode">本机登录码</label>
       <input type="password" autocomplete="current-password" id="loginCode" required autofocus placeholder="输入本机账户的登录码">
     </div>
@@ -178,7 +177,10 @@ function toast(msg, type = 'ok') {
   const wrap = $('#toastWrap');
   const el = document.createElement('div');
   el.className = `toast ${type}`;
-  el.innerHTML = `<span class="ti">${type === 'err' ? '⚠' : '✓'}</span><span>${esc(msg)}</span>`;
+  const mark = type === 'err'
+    ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v5M12 17h.01"/><circle cx="12" cy="12" r="9"/></svg>'
+    : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg>';
+  el.innerHTML = `<span class="ti">${mark}</span><span>${esc(msg)}</span>`;
   wrap.appendChild(el);
   setTimeout(() => { el.style.opacity = '0'; el.style.transform = 'translateX(16px)'; }, 3600);
   setTimeout(() => el.remove(), 4000);
@@ -194,7 +196,7 @@ function empty(text) { return `<div class="empty">${text}</div>`; }
 
 function masteryColor(m) {
   const v = Math.max(0, Math.min(1, Number(m || 0)));
-  return v < .4 ? '#b07f7f' : v < (App.state?.preferences?.gate ?? .6) ? '#b99b6b' : '#7f9f8a';
+  return v < .4 ? '#a54a4a' : v < (App.state?.preferences?.gate ?? .6) ? '#946426' : '#3f7a5c';
 }
 
 function typePill(t) {
@@ -209,7 +211,7 @@ function difficultyBars(d) {
 
 function meter(value, color) {
   const v = Math.max(0, Math.min(1, Number(value || 0)));
-  const c = color || (v >= (App.state?.preferences?.gate ?? .6) ? '#7f9f8a' : v >= 0.4 ? '#b99b6b' : '#b07f7f');
+  const c = color || (v >= (App.state?.preferences?.gate ?? .6) ? '#3f7a5c' : v >= 0.4 ? '#946426' : '#a54a4a');
   return `<div class="meter"><i style="width:${(v * 100).toFixed(1)}%;background:${c}"></i></div>`;
 }
 
@@ -225,8 +227,9 @@ const I = {
 /* --------------------------------------------------------- modal */
 function openModal(html, opts = {}) {
   const root = $('#modalRoot');
-  root.innerHTML = `<div class="modal ${opts.sm ? 'sm' : ''}">${html}</div>`;
+  root.innerHTML = `<div class="modal ${opts.sm ? 'sm' : ''}" role="dialog" aria-modal="true">${html}</div>`;
   root.classList.add('open');
+  document.body.classList.toggle('focus-mode', Boolean(opts.focus));
   root.onclick = (e) => { if (e.target === root) closeModal(); };
   $$('.modal-close', root).forEach((b) => b.onclick = closeModal);
   document.addEventListener('keydown', escClose);
@@ -236,6 +239,7 @@ function closeModal() {
   const root = $('#modalRoot');
   root.classList.remove('open');
   root.innerHTML = '';
+  document.body.classList.remove('focus-mode');
   document.removeEventListener('keydown', escClose);
 }
 
@@ -247,28 +251,17 @@ function modalHead(title, sub) {
 }
 
 /* --------------------------------------------------------- charts */
-function donutSvg(items, size = 148, thickness = 15) {
-  const total = items.reduce((s, i) => s + Number(i.count || 0), 0);
-  if (!total) return empty('还没有个人错题，样题不计入统计');
-  const r = (size - thickness) / 2;
-  const c = size / 2;
-  const circ = 2 * Math.PI * r;
-  const colors = CHART_COLORS;
-  let offset = 0;
-  const segs = items.slice(0, 6).map((it, i) => {
-    const len = (Number(it.count || 0) / total) * circ;
-    const seg = `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="${colors[i % colors.length]}"
-      stroke-width="${thickness}" stroke-dasharray="${len.toFixed(2)} ${(circ - len).toFixed(2)}"
-      stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 ${c} ${c})"><title>${esc(it.type)}: ${it.count}</title></circle>`;
-    offset += len;
-    return seg;
-  }).join('');
-  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
-    <circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="rgba(148,163,184,.12)" stroke-width="${thickness}"/>
-    ${segs}
-    <text x="${c}" y="${c - 3}" text-anchor="middle" fill="#e3eaf3" font-size="19" font-family="ui-monospace,Consolas,monospace">${total}</text>
-    <text x="${c}" y="${c + 14}" text-anchor="middle" fill="#8b9bad" font-size="9">错题总数</text>
-  </svg>`;
+function barList(items) {
+  if (!items || !items.length) return empty('暂无分布数据');
+  const max = Math.max(1, ...items.map(i => Number(i.ratio ?? i.count ?? 0)));
+  return `<div class="chart-bars">${items.map(item => {
+    const value = Number(item.ratio ?? item.count ?? 0);
+    return `<div class="chart-bar-row">
+      <span>${esc(item.type || item.label || '')}</span>
+      <span class="bar-track"><i style="width:${Math.max(0, Math.min(100, value / max * 100)).toFixed(1)}%"></i></span>
+      <b>${item.ratio != null ? pct(item.ratio) : esc(value)}</b>
+    </div>`;
+  }).join('')}</div>`;
 }
 
 function curveSvg(curve, opts = {}) {
@@ -285,23 +278,23 @@ function curveSvg(curve, opts = {}) {
   const yTicks = [1, 0.9, 0.75, 0.5];
   const grids = yTicks.map((v) => {
     const y = pad.t + (1 - v) * ih;
-    return `<line x1="${pad.l}" x2="${W - pad.r}" y1="${y}" y2="${y}" stroke="rgba(148,163,184,.1)" stroke-dasharray="3 5"/>
-      <text x="${pad.l - 8}" y="${y + 3}" text-anchor="end" fill="#8b9bad" font-size="9">${Math.round(v * 100)}%</text>`;
+    return `<line x1="${pad.l}" x2="${W - pad.r}" y1="${y}" y2="${y}" stroke="var(--line)" stroke-dasharray="3 5"/>
+      <text x="${pad.l - 8}" y="${y + 3}" text-anchor="end" fill="var(--muted)" font-size="9">${Math.round(v * 100)}%</text>`;
   }).join('');
   const xTicks = [0, 7, 14, 21, 30].map((d) => {
     const x = pad.l + (d / 30) * iw;
-    return `<text x="${x}" y="${H - 8}" text-anchor="middle" fill="#8b9bad" font-size="9">${d}天</text>`;
+    return `<text x="${x}" y="${H - 8}" text-anchor="middle" fill="var(--muted)" font-size="9">${d}天</text>`;
   }).join('');
   const target=App.state?.preferences?.retention??.9;
   const targetY = pad.t + (1 - target) * ih;
   const last = pts[pts.length - 1] || [0, 0];
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block">
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block" role="img" aria-label="未来三十天记忆保留趋势">
     ${grids}${xTicks}
-    <path d="${area}" fill="rgba(143,180,217,.10)"/>
-    <path d="${line}" fill="none" stroke="#8fb4d9" stroke-width="2" stroke-linecap="round"/>
-    <line x1="${pad.l}" x2="${W - pad.r}" y1="${targetY}" y2="${targetY}" stroke="#7f9f8a" stroke-width="1" stroke-dasharray="5 5" opacity=".7"/>
-    <text x="${W - pad.r - 2}" y="${targetY - 5}" text-anchor="end" fill="#7f9f8a" font-size="9">目标保留率 ${pct(target)}</text>
-    <circle cx="${last[0]}" cy="${last[1]}" r="3.5" fill="#8fb4d9"/>
+    <path d="${area}" fill="var(--primary-soft)"/>
+    <path d="${line}" fill="none" stroke="var(--primary)" stroke-width="2" stroke-linecap="round"/>
+    <line x1="${pad.l}" x2="${W - pad.r}" y1="${targetY}" y2="${targetY}" stroke="var(--green)" stroke-width="1" stroke-dasharray="5 5" opacity=".7"/>
+    <text x="${W - pad.r - 2}" y="${targetY - 5}" text-anchor="end" fill="var(--green)" font-size="9">目标保留率 ${pct(target)}</text>
+    <circle cx="${last[0]}" cy="${last[1]}" r="3.5" fill="var(--primary)"/>
   </svg>`;
 }
 
@@ -340,10 +333,12 @@ function traceModal(trace, question) {
 
 /* --------------------------------------------------------- router */
 function setNav(page) {
-  $$('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.page === page));
+  $$('.nav-item, .side-link[data-page]').forEach((a) => a.classList.toggle('active', a.dataset.page === page));
   const cfg = PAGES[page] || PAGES.dashboard;
   $('#pageTitle').textContent = cfg.title;
-  document.title = `${cfg.title} · 错题溯源`;
+  const sub = $('#pageSub');
+  if (sub) sub.textContent = cfg.sub || '';
+  document.title = `${cfg.title} · 错因验证`;
 }
 
 async function route() {
@@ -352,6 +347,7 @@ async function route() {
     : hash.startsWith('rubrics/') ? 'rubrics'
     : (PAGES[hash] ? hash : 'dashboard');
   App.page = page;
+  closeMobileNav();
   setNav(page);
   const view = $('#view');
   view.innerHTML = loading();
@@ -373,6 +369,32 @@ async function loadState() {
   $('#todayLabel').textContent = App.state.today || todayStr();
 }
 
+/* --------------------------------------------------------- theme / navigation */
+function applyTheme(theme) {
+  const next = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('cuoti-theme', next); } catch (e) {}
+  const btn = $('#themeToggle');
+  if (btn) {
+    btn.innerHTML = next === 'dark'
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>'
+      : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5Z"/></svg>';
+    btn.title = next === 'dark' ? '切换到浅色' : '切换到深色';
+    btn.setAttribute('aria-label', btn.title);
+  }
+}
+
+function setSidebar(collapsed) {
+  document.body.classList.toggle('sidebar-collapsed', collapsed);
+  try { localStorage.setItem('cuoti-sidebar', collapsed ? '1' : '0'); } catch (e) {}
+  const btn = $('#sidebarToggle');
+  if (btn) btn.setAttribute('aria-expanded', String(!collapsed));
+}
+
+function closeMobileNav() {
+  document.body.classList.remove('nav-open');
+}
+
 function renderLlmBadge(llm) {
   const badge = $('#llmBadge');
   if (!badge || !llm) return;
@@ -388,112 +410,140 @@ function renderLlmBadge(llm) {
 async function renderDashboard(view) {
   if (!App.state) await loadState();
   const s = App.state;
-  const st = s.stats;
+  const st = s.stats || {};
+  const plan = s.plan || {};
   const due = s.due_preview || [];
-  const plan = s.plan || { total: 0, done: 0, remaining: 0, minutes: 0 };
-  const remain = plan.remaining || 0;
-  const ringPct = Math.round(st.avg_mastery * 100);
-  const R = 54, C = 2 * Math.PI * R;
+  const weak = s.weak_points || [];
+  const recent = s.recent_questions || [];
+  const diagnostics = s.diagnostics || [];
+  const pending = diagnostics.filter(d => !['waiting', 'delayed'].includes(d.phase));
+  const retests = diagnostics.filter(d => ['waiting', 'delayed'].includes(d.phase));
+  const remain = Number(plan.remaining || 0);
+  const total = Number(plan.total || 0);
+  const progress = total ? Number(plan.progress ?? (plan.done || 0) / total) : 0;
+  const phaseLabel = (phase) => (typeof DX_PHASE !== 'undefined' && DX_PHASE[phase]) || phase || '待处理';
 
-  const weakHtml = (s.weak_points || []).length
-    ? s.weak_points.slice(0, 5).map((w) => `
-      <div class="queue-item">
-        <div class="qi-main">
-          <b>${esc(w.name)} <span class="pill ${w.mastery < 0.4 ? 'red' : 'amber'}">${pct(w.mastery)}</span></b>
-          <p>${w.question_count} 道关联题 · 稳定性 ${w.stability} 天</p>
-          ${meter(w.mastery)}
+  const taskRows = due.map((q, i) => `
+    <div class="task-item">
+      <span class="task-index">${String(i + 1).padStart(2, '0')}</span>
+      <div class="task-main">
+        <b>${esc(prettyMath(q.stem || ''))}</b>
+        <div class="task-meta">
+          ${q.kp_name ? `<span class="chip">${esc(q.kp_name)}</span>` : ''}
+          ${q.subject ? `<span>${esc(q.subject)}</span>` : ''}
+          ${q.kind ? `<span class="pill">${esc(q.kind)}</span>` : ''}
         </div>
-        <a class="btn sm ghost" href="#/graph" data-nav="graph" data-kp="${esc(w.id)}">溯源</a>
-      </div>`).join('')
-    : empty('暂无薄弱知识点');
+      </div>
+      <div class="task-side">
+        <small>${q.minutes ? q.minutes + ' 分钟' : ''}</small>
+        <a class="btn primary sm" href="#/review">开始</a>
+      </div>
+    </div>`).join('');
 
-  const traces = s.recent_traces || [];
+  const diagRows = (items, emptyText) => items.length ? items.slice(0, 4).map(d => `
+    <a class="diag-item" href="#/diagnostics/${esc(d.id)}">
+      <div class="diag-main">
+        <b>${esc(d.name || d.topic)}${d.qid ? ' · ' + esc(d.qid) : ''}</b>
+        <small>${esc(d.subject || '')}${d.due ? ' · ' + esc(String(d.due).slice(0, 16)) : (d.updated ? ' · ' + esc(String(d.updated).slice(0, 16)) : '')}</small>
+      </div>
+      <span class="pill cyan phase">${esc(phaseLabel(d.phase))}</span>
+    </a>`).join('') : `<p class="hint">${esc(emptyText)}</p>`;
+
+  const weakRows = weak.length ? weak.slice(0, 5).map(w => `
+    <div class="side-row">
+      <div class="side-main">
+        <b>${esc(w.name)}</b>
+        ${meter(w.mastery)}
+        <small>${w.question_count} 道题 · 稳定性 ${w.stability} 天</small>
+      </div>
+      <span class="side-meta mono">${pct(w.mastery)}</span>
+    </div>`).join('') : empty('暂无薄弱知识点');
+
+  const recentRows = recent.length ? recent.slice(0, 5).map(q => `
+    <button class="side-row recent-row" type="button" data-open-question="${esc(q.id)}">
+      <span class="side-main">
+        <b>${esc(prettyMath(q.stem || ''))}</b>
+        <small>${esc(q.subject || '')} · ${esc(q.kp_name || q.kp_primary || '')}</small>
+      </span>
+      <span class="side-meta">${fmtDate(q.created_at)}</span>
+    </button>`).join('') : empty('还没有录入题目');
+
   view.innerHTML = `
-    ${diagnosticBanner(s.diagnostics, true)}
-    <section class="hero">
+    <div class="dash-head">
       <div>
-        <span class="pill cyan">今日学习计划 · ${esc(s.today)}</span>
-        <h2>${remain > 0 ? `今天，完成 <span>${remain} 个</span><br>复习任务` : `今天的 <span>${plan.total} 个</span><br>复习任务已完成`}</h2>
-        <p>生成 ${plan.total} 个复习任务，预计 ${plan.minutes} 分钟。</p>
-        <div class="hero-actions">
-          <a class="btn primary" href="#/capture">${I.camera} 拍照录题</a>
-          <a class="btn ghost" href="#/review">开始今日复习 ${I.arrow}</a>
-        </div>
+        <span class="eyebrow">${esc(s.today || todayStr())}</span>
+        <h1>${total ? (remain ? `今天还有 ${remain} 项复习` : '今天的复习已完成') : '今天还没有复习安排'}</h1>
+        <p>${total ? `预计 ${plan.minutes || 0} 分钟` : '可以先录入一道错题，系统会安排后续复习。'}</p>
       </div>
-      <div class="ring">
-        <svg width="150" height="150" viewBox="0 0 150 150">
-          <circle cx="75" cy="75" r="${R}" fill="none" stroke="rgba(148,163,184,.12)" stroke-width="10"/>
-          <circle cx="75" cy="75" r="${R}" fill="none" stroke="#8fb4d9" stroke-width="10"
-            stroke-linecap="round" stroke-dasharray="${(C * st.avg_mastery).toFixed(1)} ${C.toFixed(1)}"/>
-        </svg>
-        <div class="ring-center"><b>${ringPct}%</b><small>平均掌握度</small></div>
+      <div class="dash-head-actions">
+        <a class="btn primary" href="#/review">${remain ? '开始复习' : '查看复习计划'}</a>
+        <a class="btn ghost" href="#/capture">${I.camera} 录入题目</a>
       </div>
-    </section>
-
-    <div class="stat-grid">
-      <div class="stat"><div class="label">题目总数</div><div class="num">${st.questions}<small>道</small></div><div class="delta">其中样题 ${st.sample_questions} 道</div></div>
-      <div class="stat amber"><div class="label">全图薄弱知识点</div><div class="num">${st.weak_count}<small>个</small></div><div class="delta">掌握度 &lt; ${pct(App.state?.preferences?.gate ?? .6)}</div></div>
-      <div class="stat green"><div class="label">近七天复习</div><div class="num">${st.week_reviews}<small>次</small></div><div class="delta">${st.week_reviews ? `自评通过率 ${pct(st.week_accuracy)}` : '暂无自评记录'}</div></div>
-      <div class="stat violet"><div class="label">连续学习</div><div class="num">${st.streak}<small>天</small></div><div class="delta">按复习日期统计</div></div>
     </div>
 
-    <div class="grid-2">
-      <div class="card">
-        <h3>遗忘曲线 · 未来 30 天</h3>
-        <div class="tiny muted" style="margin-bottom:8px">${s.retention_curve_basis === 'reviewed' ? '按已复习知识点的当前记忆状态预测' : '尚无复习记录，显示初始记忆模型'}</div>
-        <div class="curve-wrap">${curveSvg(s.retention_curve)}</div>
-      </div>
-      <div class="card">
-        <h3>个人错因分布</h3>
-
-        <div class="donut-wrap">
-          ${donutSvg(s.error_types || [])}
-          <div class="donut-legend">
-            ${(s.error_types || []).slice(0, 6).map((t, i) => `<div class="dl"><i style="background:${CHART_COLORS[i % CHART_COLORS.length]}"></i>${esc(t.type)}<b>${t.count}</b></div>`).join('')}
+    <div class="dash-grid">
+      <div class="dash-main">
+        <section class="panel today-plan">
+          <div class="panel-head">
+            <h3>今日复习</h3>
+            <a class="panel-link" href="#/review">查看全部</a>
           </div>
+          <div class="plan-title"><b>${plan.done || 0}/${total}</b><span class="muted">项完成</span></div>
+          <div class="plan-progress"><i style="width:${Math.max(0, Math.min(100, progress * 100)).toFixed(1)}%"></i></div>
+          ${taskRows ? `<div class="task-list">${taskRows}</div>` : empty(total ? '今天没有待完成的复习题' : '暂无今日复习任务')}
+        </section>
+
+        <div class="dash-pair">
+          <section class="panel">
+            <div class="panel-head">
+              <h3>待完成错因验证</h3>
+              <a class="panel-link" href="#/diagnostics">全部</a>
+            </div>
+            <div class="diag-list">${diagRows(pending, '没有进行中的验证。')}</div>
+          </section>
+          <section class="panel">
+            <div class="panel-head">
+              <h3>到期复测</h3>
+              <a class="panel-link" href="#/diagnostics">查看</a>
+            </div>
+            <div class="diag-list">${diagRows(retests, '暂无等待复测的题目。')}</div>
+          </section>
         </div>
       </div>
+
+      <aside class="dash-side">
+        <section class="panel">
+          <div class="panel-head">
+            <h3>薄弱知识点</h3>
+            <a class="panel-link" href="#/graph">知识图谱</a>
+          </div>
+          <div class="side-list">${weakRows}</div>
+        </section>
+        <section class="panel">
+          <div class="panel-head">
+            <h3>最近录入</h3>
+            <a class="panel-link" href="#/questions">我的题库</a>
+          </div>
+          <div class="side-list">${recentRows}</div>
+        </section>
+      </aside>
     </div>
 
-    <div class="grid-2">
-      <div class="card">
-        <h3>今日复习 <span class="pill cyan">${plan.done}/${plan.total}</span></h3>
-        <p class="sub">${Object.entries(plan.by_subject || {}).map(([s, v]) => `${esc(s)} ${v.total} 项`).join(' · ')}</p>
-        ${due.length ? due.slice(0, 4).map((q, i) => `
-          <div class="queue-item">
-            <span class="qi-rank">${String(i + 1).padStart(2, '0')}</span>
-            <div class="qi-main">
-              <b>${esc(prettyMath(q.stem)).slice(0, 46)}${prettyMath(q.stem).length > 46 ? '…' : ''}</b>
-              <p>${esc(q.subject)} · ${esc(q.stage || "")} · ${esc(q.kp_name)} · ${esc(q.kind)}</p>
-              ${meter(q.mastery)}
-            </div>
-            <a class="btn sm ghost" href="#/review">去完成</a>
-          </div>`).join('') : empty('今天的复习已完成，去录一道新错题吧')}
+    <section class="panel trend-panel">
+      <div class="panel-head">
+        <h3>记忆保留趋势</h3>
+        <a class="panel-link" href="#/report">学习报告</a>
       </div>
-      <div class="card">
-        <h3>${traces.length && !traces[0].question_id ? '图谱推算示例' : '最近薄弱点分析'}</h3>
-
-        ${traces.length ? traces.map((t) => `
-          <div class="trace-mini">
-            <div class="tm-row"><span class="tm-dot target"></span><div class="tm-line"><b>${esc(t.target_name)}</b><small>${t.question_id ? '错题关联点' : '示例考点'}</small></div></div>
-            <div class="tm-arrow"></div>
-            <div class="tm-row"><span class="tm-dot"></span><div class="tm-line"><b>${esc(t.root_name)}</b><small>主要薄弱点 · 排序权重 ${pct(t.confidence)}</small></div></div>
-          </div>`).join('<div class="divider"></div>') : `
-          <div class="trace-mini">
-            <div class="tm-row"><span class="tm-dot target"></span><div class="tm-line"><b>暂无溯源结果</b><small>保存错题后生成</small></div></div>
-            <div class="tm-arrow"></div>
-            <div class="tm-row"><span class="tm-dot"></span><div class="tm-line"><b>知识图谱</b><small>沿先修关系展示路径</small></div></div>
-          </div>`}
-        <div class="divider"></div>
-        <a class="btn ghost sm" href="#/questions">查看题库 ${I.arrow}</a>
+      <div class="trend-wrap">${curveSvg(s.retention_curve || [])}</div>
+      <div class="trend-metrics">
+        <span>连续学习 <b>${st.streak || 0}</b> 天</span>
+        <span>近七天复习 <b>${st.week_reviews || 0}</b> 次</span>
+        <span>平均掌握度 <b>${pct(st.avg_mastery || 0)}</b></span>
+        <span>${s.retention_curve_basis === 'reviewed' ? '按当前记忆状态预测' : '初始记忆模型'}</span>
       </div>
-    </div>
+    </section>`;
 
-    <div class="card section-gap">
-      <h3>最需要先补的知识点</h3>
-      
-      ${weakHtml}
-    </div>`;
+  $$('[data-open-question]', view).forEach(el => el.onclick = () => openQuestion(el.dataset.openQuestion));
 }
 
 /* =========================================================
@@ -506,59 +556,68 @@ async function renderCapture(view) {
   const subjectOptions = [...new Set([...(st.subjects || []), '数学', '物理'])].filter(Boolean);
   view.innerHTML = `
     <div class="capture-grid">
-      <div class="card">
-        <h3>上传错题照片</h3>
-        <p class="sub">支持 JPG / PNG</p>
-        <label class="formula-toggle"><input type="checkbox" id="formulaOnly"> 单条公式图片转 LaTeX（需裁剪）</label>
-        <div class="dropzone" id="dropzone">
+      <section class="card capture-panel">
+        <div>
+          <h2>添加一道错题</h2>
+          <p class="sub">上传图片、粘贴截图，或直接输入题干。</p>
+        </div>
+        <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="上传题目图片">
           <div class="dz-icon">${I.camera}</div>
-          <h4>拖拽图片到这里，或点击选择</h4>
+          <h4>拖拽、点击或粘贴图片</h4>
+          <p>JPG / PNG，单张不超过 8 MB</p>
+          <span class="paste-hint">也可以按 <kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>V</kbd> 粘贴截图</span>
           <input type="file" id="fileInput" accept="image/*" hidden>
         </div>
-        <div class="divider"></div>
         <div class="field">
           <label>题目所属科目</label>
           <div class="seg" id="preSubjectSeg">
-            ${subjectOptions.map((s) => `<button data-v="${esc(s)}" class="${App.capture.subject === s ? 'on' : ''}">${esc(s)}</button>`).join('')}
-            <button data-v="__custom" class="${App.capture.subject && !subjectOptions.includes(App.capture.subject) ? 'on' : ''}">其他</button>
+            ${subjectOptions.map((s) => `<button type="button" data-v="${esc(s)}" class="${App.capture.subject === s ? 'on' : ''}">${esc(s)}</button>`).join('')}
+            <button type="button" data-v="__custom" class="${App.capture.subject && !subjectOptions.includes(App.capture.subject) ? 'on' : ''}">其他</button>
           </div>
-          <input type="text" id="preCustomSubject" value="${App.capture.subject && !subjectOptions.includes(App.capture.subject) ? esc(App.capture.subject) : ''}" style="margin-top:8px;${App.capture.subject && !subjectOptions.includes(App.capture.subject) ? '' : 'display:none'}">
+          <input type="text" id="preCustomSubject" value="${App.capture.subject && !subjectOptions.includes(App.capture.subject) ? esc(App.capture.subject) : ''}" placeholder="填写科目名称" style="margin-top:8px;${App.capture.subject && !subjectOptions.includes(App.capture.subject) ? '' : 'display:none'}">
         </div>
         <div class="field">
-          <label>从文件导入多道题 <span class="tiny muted">TXT / MD / DOCX / PDF</span></label>
-          <input type="file" id="importFile" accept=".txt,.md,.docx,.pdf,image/*">
-          <div class="row wrap" style="margin-top:8px">
-            <select id="importType" style="width:110px"><option>错题</option><option>普通题</option><option>例题</option></select>
-            <button class="btn ghost sm" id="importBtn" disabled>解析文件</button>
-            <span class="tiny muted" id="importHint"></span>
-          </div>
-        </div>
-        <div class="field">
-          <label>手动粘贴题干</label>
+          <label>题干文本</label>
           <textarea id="manualText" placeholder="例如：已知二次函数 y=x²-4x+3，求它的顶点坐标及最小值。"></textarea>
         </div>
-        <div class="row wrap" style="margin-top:12px">
+        <div class="capture-actions">
           <button class="btn primary" id="recognizeBtn" disabled>开始识别</button>
-          <button class="btn ghost" id="clearBtn">清空</button>
-          <span class="tiny muted" id="recognizeHint">先选择一张图片或粘贴题干</span>
+          <button class="btn ghost" id="clearBtn" type="button">清空</button>
+          <span class="hint" id="recognizeHint">先选择图片或粘贴题干</span>
         </div>
+        <details class="advanced">
+          <summary>更多方式与选项</summary>
+          <div class="advanced-body">
+            <div class="field">
+              <label>从文件导入多道题 <span class="hint">TXT / MD / DOCX / PDF</span></label>
+              <input type="file" id="importFile" accept=".txt,.md,.docx,.pdf,image/*">
+              <div class="row wrap" style="margin-top:8px">
+                <select id="importType" style="width:110px"><option>错题</option><option>普通题</option><option>例题</option></select>
+                <button class="btn ghost sm" id="importBtn" disabled type="button">解析文件</button>
+                <span class="hint" id="importHint"></span>
+              </div>
+            </div>
+            <label class="formula-toggle"><input type="checkbox" id="formulaOnly"> 单条公式图片转 LaTeX（需裁剪）</label>
+          </div>
+        </details>
         <div class="divider"></div>
-        <div class="steps" id="stepList">
+        <div class="steps" id="stepList" aria-live="polite">
           ${['图像质检', '文本识别', '公式识别', '题干解析', '知识关联'].map((s, i) => `
             <div class="step" data-step="${i}"><span class="st-ico">${i + 1}</span>
             <div class="st-body"><b>${s}</b><small>等待中</small></div></div>`).join('')}
         </div>
-      </div>
+      </section>
 
-      <div class="card" id="resultCard">
-        <h3>结构化结果</h3>
-
-        <div id="resultBody">${empty('还没有识别结果。上传图片、导入文件或粘贴题干后点击「开始识别」')}</div>
-      </div>
+      <section class="card result-panel" id="resultCard">
+        <div class="result-head">
+          <h2>识别结果</h2>
+          <span class="hint">可校对后再保存</span>
+        </div>
+        <div id="resultBody" aria-live="polite">${empty('上传图片、导入文件或粘贴题干后点击「开始识别」')}</div>
+      </section>
     </div>`;
 
   const dz = $('#dropzone');
-  const fileInput = $('#fileInput');
   const recognizeBtn = $('#recognizeBtn');
   const manual = $('#manualText');
 
@@ -571,21 +630,43 @@ async function renderCapture(view) {
       : (App.capture.dataUrl ? '已选择本地图片' : (manual.value.trim() ? '将直接使用手写题干' : '先选择一张图片或粘贴题干'));
   };
 
-  dz.onclick = () => fileInput.click();
-  fileInput.onchange = async () => {
-    const f = fileInput.files && fileInput.files[0];
+  const openPicker = () => $('#fileInput')?.click();
+  const bindFileInput = () => {
+    const fi = $('#fileInput');
+    if (fi) fi.onchange = () => applyImageFile(fi.files && fi.files[0]);
+  };
+  const applyImageFile = async (f) => {
     if (!f) return;
+    if (!String(f.type || '').startsWith('image/')) { toast('请选择图片文件', 'err'); return; }
     if (f.size > 8 * 1024 * 1024) { toast('图片超过 8MB，请压缩后重试', 'err'); return; }
     const dataUrl = await new Promise((res) => {
       const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f);
     });
     App.capture.dataUrl = dataUrl;
-    dz.innerHTML = `<img class="preview" src="${dataUrl}" alt="预览"><p style="margin-top:10px">点击可重新选择图片</p><input type="file" id="fileInput" accept="image/*" hidden>`;
-    const fi = $('#fileInput');
-    fi.onchange = fileInput.onchange;
-    dz.onclick = () => fi.click();
+    dz.classList.remove('drag');
+    dz.innerHTML = `<img class="preview" src="${dataUrl}" alt="题目图片预览"><p>点击可重新选择图片</p><input type="file" id="fileInput" accept="image/*" hidden>`;
+    bindFileInput();
     updateHint();
   };
+  bindFileInput();
+  dz.onclick = (e) => { if (e.target?.id === 'fileInput') return; openPicker(); };
+  dz.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPicker(); } };
+  dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('drag'); });
+  dz.addEventListener('dragleave', () => dz.classList.remove('drag'));
+  dz.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dz.classList.remove('drag');
+    applyImageFile(e.dataTransfer?.files?.[0]);
+  });
+  if (App.capturePasteHandler) document.removeEventListener('paste', App.capturePasteHandler);
+  App.capturePasteHandler = (e) => {
+    if (App.page !== 'capture') return;
+    const item = [...(e.clipboardData?.items || [])].find(x => String(x.type || '').startsWith('image/'));
+    if (!item) return;
+    const file = item.getAsFile();
+    if (file) { e.preventDefault(); applyImageFile(file); }
+  };
+  document.addEventListener('paste', App.capturePasteHandler);
 
   $$('#preSubjectSeg button').forEach((b) => b.onclick = () => {
     $$('#preSubjectSeg button').forEach((x) => x.classList.remove('on'));
@@ -879,58 +960,102 @@ function showSaved(res) {
    ========================================================= */
 async function renderQuestions(view) {
   if (!App.questions.length) {
-    const data = await api('/api/questions?limit=200');
+    const data = await api('/api/questions?limit=300');
     App.questions = data.items || [];
   }
-  if(!App.state) await loadState();
-  const qsubjects=App.state.subjects;
+  if (!App.state) await loadState();
+  if (!App.graph) App.graph = await api('/api/kg');
+  let reviewByQ = {};
+  try {
+    const today = await api('/api/review/today');
+    (today.plan?.tasks || []).forEach(t => { if (t.question_id) reviewByQ[t.question_id] = t; });
+  } catch (e) {}
+  App.filters.kp = App.filters.kp || '';
+  App.filters.sort = App.filters.sort || 'new';
+  const qsubjects = App.state.subjects || [];
+  const kpNodes = new Map((App.graph?.nodes || []).map(n => [n.id, n]));
+  const kpNames = [...new Map(App.questions.map(q => [q.kp_primary, q.kp_name || q.kp_primary])).entries()]
+    .filter(([id]) => id).sort((a, b) => String(a[1]).localeCompare(String(b[1]), 'zh'));
+  const masteryFor = (q) => Number(kpNodes.get(q.kp_primary)?.mastery ?? 0);
+
   view.innerHTML = `
-    <div class="toolbar">
+    <div class="page-tools">
       <div class="search">${I.search}<input id="qSearch" placeholder="搜索题号、题干或知识点…" value="${esc(App.filters.q)}"></div>
-      <div class="seg" id="subjSeg">
-        ${['', ...qsubjects].map((s) => `<button data-v="${esc(s)}" class="${App.filters.subject === s ? 'on' : ''}">${esc(s || '全部')}</button>`).join('')}
-      </div>
-      <span class="pill" id="qCount">${App.questions.length} 道</span>
-      <a class="btn ghost sm" href="#/capture">+ 录入题目</a>
+      <select id="qSubject" class="select" aria-label="学科">${['', ...qsubjects].map(s => `<option value="${esc(s)}" ${App.filters.subject === s ? 'selected' : ''}>${esc(s || '全部学科')}</option>`).join('')}</select>
+      <select id="qKp" class="select" aria-label="知识点"><option value="">全部知识点</option>${kpNames.map(([id, name]) => `<option value="${esc(id)}" ${App.filters.kp === id ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select>
+      <select id="qSort" class="select" aria-label="排序">
+        <option value="new" ${App.filters.sort === 'new' ? 'selected' : ''}>最近录入</option>
+        <option value="mastery" ${App.filters.sort === 'mastery' ? 'selected' : ''}>掌握度低到高</option>
+        <option value="difficulty" ${App.filters.sort === 'difficulty' ? 'selected' : ''}>难度高到低</option>
+        <option value="kp" ${App.filters.sort === 'kp' ? 'selected' : ''}>按知识点</option>
+      </select>
+      <a class="btn primary" href="#/capture">+ 录入题目</a>
     </div>
+    <div class="row" style="margin-bottom:10px"><span class="hint" id="qCount"></span><span class="hint">点击一行查看题目、答案和溯源</span></div>
     <div class="q-list" id="qList"></div>`;
 
-  let serial=0, timer;
+  let serial = 0, timer;
   const draw = async () => {
-    const ticket=++serial;
-    const q=App.filters.q.trim(), subject=App.filters.subject;
-    const params=new URLSearchParams({q,subject,limit:q?50:200});
+    const ticket = ++serial;
+    const q = App.filters.q.trim(), subject = App.filters.subject, kp = App.filters.kp;
+    const params = new URLSearchParams({q, subject, kp, limit: q ? 50 : 300});
     let list;
-    try{
-      list=(!q&&!subject)?App.questions:(await api('/api/questions?'+params)).items;
-    }catch(err){toast(err.message,'err');return;}
-    if(ticket!==serial||App.page!=='questions')return;
-    $('#qCount').textContent = `${list.length} 道`;
-    $('#qList').innerHTML = list.length ? list.map((q) => `
-      <article class="q-card" data-id="${esc(q.id)}">
-        <div class="q-top">
-          <span class="q-id">${esc(q.id)}</span>
+    try {
+      list = (!q && !subject && !kp) ? App.questions : (await api('/api/questions?' + params)).items;
+    } catch (err) { toast(err.message, 'err'); return; }
+    if (ticket !== serial || App.page !== 'questions') return;
+    const sortMode = App.filters.sort;
+    list = [...list].sort((a, b) => {
+      if (sortMode === 'difficulty') return Number(b.difficulty || 0) - Number(a.difficulty || 0);
+      if (sortMode === 'mastery') return masteryFor(a) - masteryFor(b);
+      if (sortMode === 'kp') return String(a.kp_name || a.kp_primary || '').localeCompare(String(b.kp_name || b.kp_primary || ''), 'zh');
+      return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+    });
+    $('#qCount').textContent = `${list.length} 道题`;
+    const qList = $('#qList');
+    if (!list.length) {
+      qList.innerHTML = `<div class="q-empty">${empty('没有匹配的题目，换一个关键词或筛选条件试试。')}</div>`;
+      return;
+    }
+    const rowHtml = (q) => {
+      const mastery = masteryFor(q);
+      const gate = App.state?.preferences?.gate ?? .6;
+      const task = reviewByQ[q.id];
+      const reviewPill = task
+        ? `<span class="pill ${task.done ? 'green' : 'amber'}">${task.done ? '今日完成' : '今日复习'}</span>`
+        : `<span class="pill ${mastery < gate ? 'amber' : 'green'}">${mastery < gate ? '待巩固' : '达标'}</span>`;
+      return `<article class="q-row" data-id="${esc(q.id)}" tabindex="0" role="button">
+        <div class="q-row-main">
+          <div><span class="q-row-id">${esc(q.id)}</span>${q.question_type && q.question_type !== '错题' ? `<span class="pill">${esc(q.question_type)}</span>` : typePill(q.error_type)}${difficultyBars(q.difficulty)}</div>
+          <div class="q-row-stem">${esc(prettyMath(q.stem))}</div>
+          <div class="q-row-sub"><span class="q-date">${fmtDate(q.created_at)}</span>${(q.kp_tags || []).length > 1 ? `<span class="hint">+${q.kp_tags.length - 1} 个关联点</span>` : ''}</div>
+        </div>
+        <div class="q-row-cell">
+          <b>${esc(q.subject)}</b>
+          <span class="hint">掌握 ${pct(mastery)}</span>
+          ${meter(mastery)}
+        </div>
+        <div class="q-row-cell">
+          <b>${esc(q.kp_name || q.kp_primary || '未关联')}</b>
+          <span class="hint">${(q.kp_tags || []).length > 1 ? '多知识点' : '单一知识点'}</span>
+        </div>
+        <div class="q-row-state">
           ${q.can_diagnose ? '<span class="pill cyan">可验证</span>' : ''}
-          ${q.question_type && q.question_type !== '错题' ? `<span class="pill">${esc(q.question_type)}</span>` : typePill(q.error_type)}
-          <span class="pill">${esc(q.subject)}</span>
-          ${difficultyBars(q.difficulty)}
-          <span class="q-date">${fmtDate(q.created_at)}</span>
+          ${reviewPill}
+          ${q.answer_status ? `<span class="pill">${esc(q.answer_status)}</span>` : ''}
         </div>
-        <div class="q-stem">${esc(prettyMath(q.stem))}</div>
-        <div class="q-meta">
-          <span class="chip">${esc(q.kp_name || q.kp_primary)}</span>
-          <span class="tiny muted">${esc((q.kp_tags || []).length > 1 ? `+${q.kp_tags.length - 1} 个关联点` : '单一知识点')}</span>
-          <span class="tiny muted right">已整理</span>
-        </div>
-      </article>`).join('') : empty('没有匹配的题目');
-    $$('#qList .q-card').forEach((el) => el.onclick = () => openQuestion(el.dataset.id));
+      </article>`;
+    };
+    qList.innerHTML = `<div class="q-list-head"><span>题目</span><span>学科 / 掌握</span><span>知识点</span><span>状态</span></div>${list.map(rowHtml).join('')}`;
+    $$('.q-row', qList).forEach(el => {
+      el.onclick = () => openQuestion(el.dataset.id);
+      el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openQuestion(el.dataset.id); } };
+    });
   };
-  $('#qSearch').oninput = (e) => { App.filters.q = e.target.value; clearTimeout(timer); timer=setTimeout(draw,180); };
-  $$('#subjSeg button').forEach((b) => b.onclick = () => {
-    App.filters.subject = b.dataset.v;
-    $$('#subjSeg button').forEach((x) => x.classList.toggle('on', x === b));
-    draw();
-  });
+  $('#qSearch').oninput = (e) => { App.filters.q = e.target.value; clearTimeout(timer); timer = setTimeout(draw, 180); };
+  $('#qSubject').onchange = (e) => { App.filters.subject = e.target.value; App.filters.kp = ''; $('#qKp').value = ''; draw(); };
+  $('#qKp').onchange = (e) => { App.filters.kp = e.target.value; draw(); };
+  $('#qSort').onchange = (e) => { App.filters.sort = e.target.value; draw(); };
   draw();
 }
 
@@ -1009,8 +1134,8 @@ async function openQuestion(id) {
           <span class="pill">难度 ${Number(q.difficulty).toFixed(2)}</span>
           ${(q.kp_details || []).map((k) => `<span class="chip">${esc(k.name)}</span>`).join('')}
         </div>
-        <div class="card" style="box-shadow:none;background:rgba(7,12,22,.35);margin-bottom:14px">
-          <div style="font-size:13.5px;line-height:1.9">${esc(prettyMath(q.stem))}</div>
+        <div class="structured-input">
+          <div class="q-detail">${esc(prettyMath(q.stem))}</div>
           ${q.formulas && q.formulas.length ? `<div style="margin-top:10px">${q.formulas.map((f) => `<span class="chip mono">${esc(prettyMath(f))}</span>`).join('')}</div>` : ''}
           ${q.diagnostic ? `<div class="dx-actions">${diagnosticLink(q)}</div><details class="dx-reference"><summary>查看或编辑参考答案</summary>` : ''}
           <div class="field"><label for="editedAnswer">参考答案 · ${esc(q.answer_status)}</label>
@@ -1071,37 +1196,48 @@ async function renderGraph(view) {
   App.graph = data;
   const subjects = data.stats.subjects && data.stats.subjects.length ? data.stats.subjects : ['数学'];
   const focusSubject = data.nodes.find(n => n.id === App.graphFocus?.id)?.subject;
-  const subject = focusSubject || (subjects.includes(App.graphFilter) ? App.graphFilter : subjects[0]);
+  const defaultSubject = [...subjects]
+    .map(name => ({ name, count: data.nodes.filter(n => n.subject === name).length }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh'))[0]?.name;
+  const subject = focusSubject || (subjects.includes(App.graphFilter) ? App.graphFilter : defaultSubject || subjects[0]);
   App.graphFilter = subject;
   const focus = App.graphFocus;
   App.graphFocus = null;
   App.graphHot = null;
   App.graphSel = null;
   view.innerHTML = `<div class="graph-shell">
-    <div class="card graph-card">
-      <div class="graph-bar">
-        <div class="seg" id="gSeg">
-          ${subjects.map((s) => `<button data-v="${esc(s)}" class="${subject === s ? 'on' : ''}">${esc(s)}</button>`).join('')}
-        </div>
-        <span class="pill" id="gHint">拖拽平移 · 滚轮缩放 · 点击节点溯源</span>
-        <button class="btn ghost sm" id="enrichKg">归纳先修关系</button>
+    <section class="card graph-card">
+      <div class="graph-toolbar">
+        <select id="gSubject" class="select" aria-label="学科">
+          ${subjects.map((s) => `<option value="${esc(s)}" ${subject === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+        </select>
+        <div class="search">${I.search}<input id="gSearch" placeholder="搜索知识点" aria-label="搜索知识点"></div>
+        <button class="icon-btn" id="gZoomOut" type="button" aria-label="缩小" title="缩小">−</button>
+        <button class="icon-btn" id="gZoomIn" type="button" aria-label="放大" title="放大">+</button>
+        <button class="btn ghost sm" id="gFit" type="button">还原视图</button>
+        <button class="btn ghost sm" id="enrichKg" type="button">归纳先修关系</button>
       </div>
-      <svg class="graph-svg" id="graphSvg" viewBox="0 0 1100 700">
-        <defs>
-          <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
-            <path d="M 0 0 L 10 5 L 0 10 z" fill="rgba(148,163,184,.35)"/>
-          </marker>
-        </defs>
-        <g id="viewport"></g>
-      </svg>
+      <div class="graph-canvas">
+        <svg class="graph-svg" id="graphSvg" viewBox="0 0 1100 700" role="img" aria-label="知识图谱">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+              <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--line-strong)"/>
+            </marker>
+          </defs>
+          <g id="viewport"></g>
+        </svg>
+      </div>
       <div class="graph-legend">
-        <span><i style="background:#b07f7f"></i>薄弱 &lt;40%</span>
-        <span><i style="background:#b99b6b"></i>待巩固 40% 至 ${pct(App.state?.preferences?.gate??.6)}</span>
-        <span><i style="background:#7f9f8a"></i>达标 ≥${pct(App.state?.preferences?.gate??.6)}</span>
+        <span><i style="background:#a54a4a"></i>薄弱 &lt;40%</span>
+        <span><i style="background:#946426"></i>待巩固 40% 至 ${pct(App.state?.preferences?.gate??.6)}</span>
+        <span><i style="background:#3f7a5c"></i>达标 ≥${pct(App.state?.preferences?.gate??.6)}</span>
+        <span>拖拽平移 · 滚轮缩放 · 悬停显示名称 · 点击查看详情</span>
       </div>
-    </div>
-    <div class="graph-side" id="graphSide"></div>
+    </section>
+    <aside class="graph-side" id="graphSide"></aside>
   </div>`;
+
+  App.graphQuery = '';
 
   const svg = $('#graphSvg');
   const side = $('#graphSide');
@@ -1176,9 +1312,13 @@ async function renderGraph(view) {
     x: (W - (maxX + minX) * kFit) / 2,
     y: (H - (maxY + minY) * kFit) / 2,
   };
+  const initialView = { ...vt };
+  const forceLabel = nodes.length <= 8;
   let dragNode = null, panning = false, moved = 0, start = null;
 
   const render = () => {
+    const query = String(App.graphQuery || '').trim().toLowerCase();
+    const matches = query ? new Set(nodes.filter(n => String(n.name || '').toLowerCase().includes(query)).map(n => n.id)) : null;
     const edgeHtml = edges.map((e) => {
       const a = byId[e.source], b = byId[e.target];
       if (!a || !b) return '';
@@ -1186,13 +1326,14 @@ async function renderGraph(view) {
       return `<line class="edge ${e.cross ? 'cross' : ''} ${hot ? 'hot' : ''}" data-s="${e.source}" data-t="${e.target}" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"/>`;
     }).join('');
     const nodeHtml = nodes.map((n) => {
-      const dim = App.graphFilter && n.subject !== App.graphFilter;
+      const dim = (App.graphFilter && n.subject !== App.graphFilter) || (matches && !matches.has(n.id) && !(App.graphHot && App.graphHot.has(n.id)));
       const hot = App.graphHot && App.graphHot.has(n.id);
-      const showLabel = n.weak || n.question_count > 0 || n.id === App.graphSel;
-      return `<g class="node ${dim ? 'dim' : ''} ${hot ? 'hot' : ''}" data-id="${n.id}" transform="translate(${n.x.toFixed(1)},${n.y.toFixed(1)})">
+      const selected = n.id === App.graphSel;
+      const matched = matches && matches.has(n.id);
+      return `<g class="node ${dim ? 'dim' : ''} ${hot ? 'hot' : ''} ${selected ? 'selected' : ''} ${matched ? 'match' : ''} ${forceLabel ? 'label' : ''}" data-id="${n.id}" transform="translate(${n.x.toFixed(1)},${n.y.toFixed(1)})">
         <circle r="${n.r.toFixed(1)}" fill="${masteryColor(n.mastery)}" opacity="${n.weak ? 0.95 : 0.8}"/>
         <title>${esc(n.name)} · 掌握度 ${pct(n.mastery)} · ${esc(n.subject)}${esc(n.stage)}</title>
-        ${showLabel ? `<text y="${(n.r + 11).toFixed(1)}">${esc(n.name.length > 8 ? n.name.slice(0, 8) + '…' : n.name)}</text>` : ''}
+        <text class="node-label" y="${(n.r + 11).toFixed(1)}">${esc(n.name.length > 9 ? n.name.slice(0, 9) + '…' : n.name)}</text>
       </g>`;
     }).join('');
     viewport.innerHTML = `<g transform="translate(${vt.x},${vt.y}) scale(${vt.k})">${edgeHtml}${nodeHtml}</g>`;
@@ -1200,6 +1341,17 @@ async function renderGraph(view) {
 
   const applyTransform = () => {
     viewport.setAttribute('transform', `translate(${vt.x},${vt.y}) scale(${vt.k})`);
+  };
+  const fitView = () => {
+    vt = { ...initialView };
+    applyTransform();
+  };
+  const zoomBy = (factor) => {
+    const next = Math.max(0.45, Math.min(2.6, vt.k * factor));
+    vt.x = W / 2 - (W / 2 - vt.x) * (next / vt.k);
+    vt.y = H / 2 - (H / 2 - vt.y) * (next / vt.k);
+    vt.k = next;
+    applyTransform();
   };
 
   // 使用两层 g：外层 pan/zoom 直接改 viewport 属性
@@ -1300,7 +1452,10 @@ async function renderGraph(view) {
               <div class="cn-body"><b>${esc(c.name)}</b><small>${c.role === 'root' ? '根因' : c.role === 'target' ? '本身' : '中间节点'} · ${pct(c.mastery)}</small></div>
             </div>`).join('')}
           </div>
-
+          <div class="divider"></div>
+          <h4 style="font-size:12px;margin:0 0 4px">建议复习</h4>
+          <p class="hint">${t.readiness.prereqs.some(p => !p.pass) ? '先补齐未达标的前置知识点，再回到当前知识点。' : '当前前置知识已达标，可以安排一次巩固练习。'}</p>
+          <a class="btn ghost sm" href="#/review" style="margin-top:4px">打开复习计划</a>
         </div>
         <div class="card">
           <h3 style="font-size:13px">相关题目 <span class="pill">${(t.questions || []).length}</span></h3>
@@ -1327,10 +1482,23 @@ async function renderGraph(view) {
     </div>`;
   if (weak) $('#weakBtn').onclick = () => selectNode(weak.id);
 
-  $$('#gSeg button').forEach((b) => b.onclick = () => {
-    App.graphFilter = b.dataset.v;
+  $('#gSubject').onchange = (e) => {
+    App.graphFilter = e.target.value;
     renderGraph(view);
-  });
+  };
+  $('#gSearch').oninput = (e) => {
+    App.graphQuery = e.target.value;
+    renderOuter();
+  };
+  $('#gSearch').onkeydown = (e) => {
+    if (e.key !== 'Enter') return;
+    const q = e.target.value.trim().toLowerCase();
+    const first = nodes.find(n => String(n.name || '').toLowerCase().includes(q));
+    if (first) selectNode(first.id);
+  };
+  $('#gZoomIn').onclick = () => zoomBy(1.18);
+  $('#gZoomOut').onclick = () => zoomBy(0.85);
+  $('#gFit').onclick = fitView;
   $('#enrichKg').onclick = async () => {
     const btn = $('#enrichKg');
     btn.disabled = true;
@@ -1374,27 +1542,42 @@ async function renderReview(view) {
   const plan = data.plan || { tasks: [], total: 0, done: 0, remaining: 0, minutes: 0, progress: 0 };
   const tasks = plan.tasks || [];
   const kpItems = data.items || [];
+  const diagQueue = data.diagnostics || [];
+  const diagRows = diagQueue.length ? diagQueue.map(d => `
+    <a class="diag-item" href="#/diagnostics/${esc(d.id)}">
+      <div class="diag-main"><b>${esc(d.name || d.topic)}${d.qid ? ' · ' + esc(d.qid) : ''}</b>
+        <small>${esc(d.subject || '')}${d.due ? ' · ' + esc(String(d.due).slice(0, 16)) : ''}</small></div>
+      <span class="pill cyan phase">${esc((typeof DX_PHASE !== 'undefined' && DX_PHASE[d.phase]) || d.phase)}</span>
+    </a>`).join('') : '';
   view.innerHTML = `
-    <div class="seg" id="rSeg" style="margin-bottom:14px">
-      ${subjects.map((s) => `<button data-v="${esc(s)}" class="${subject === s ? 'on' : ''}">${esc(s)}</button>`).join('')}
+    <div class="review-head" style="margin-bottom:14px">
+      <div><h3>复习安排</h3><p class="hint">按记忆状态和先修关系排列</p></div>
+      <div class="seg" id="rSeg">
+        ${subjects.map((s) => `<button type="button" data-v="${esc(s)}" class="${subject === s ? 'on' : ''}">${esc(s)}</button>`).join('')}
+      </div>
     </div>
-    ${diagnosticBanner(data.diagnostics)}
     <div class="review-summary">
       <div class="rs"><div class="n">${plan.total}<small>项</small></div><div class="l">今日计划</div></div>
       <div class="rs"><div class="n">${plan.done}<small>项</small></div><div class="l">已完成</div></div>
       <div class="rs"><div class="n">${plan.remaining}<small>项</small></div><div class="l">待完成</div></div>
       <div class="rs"><div class="n">${plan.minutes}<small>分钟</small></div><div class="l">预计用时</div></div>
     </div>
+    ${diagRows ? `<section class="panel section-gap">
+      <div class="panel-head"><h3>错因验证与复测</h3><a class="panel-link" href="#/diagnostics">全部</a></div>
+      <div class="diag-list">${diagRows}</div>
+    </section>` : ''}
 
-    <div class="card">
-      <div class="row" style="margin-bottom:6px">
-        <h3 style="margin:0">今日复习清单 · ${esc(subject)}</h3>
+    <div class="card section-gap">
+      <div class="review-head" style="margin-bottom:8px">
+        <h3>今日题目 · ${esc(subject)}</h3>
         <span class="pill cyan">${plan.done}/${plan.total}</span>
-        <span class="tiny muted right">${plan.generated_at ? '计划生成于 ' + esc(plan.generated_at.slice(11, 16)) : ''}</span>
-        <button class="btn ghost sm" id="replanBtn">重新规划</button>
+        <span class="hint">${plan.generated_at ? '计划生成于 ' + esc(plan.generated_at.slice(11, 16)) : ''}</span>
+        <span class="spacer"></span>
+        ${plan.remaining ? '<button class="btn primary sm" id="continueReview" type="button">继续复习</button>' : ''}
+        <button class="btn ghost sm" id="replanBtn" type="button">重新规划</button>
       </div>
 
-      <div class="plan-progress">${meter(plan.progress, '#8fb4d9')}</div>
+      <div class="plan-progress"><i style="width:${Math.max(0, Math.min(100, Number(plan.progress || 0) * 100)).toFixed(1)}%"></i></div>
       <div class="plan-list" id="planList">
         ${tasks.length ? tasks.map((t, i) => {
           const raw = prettyMath(t.stem);
@@ -1432,8 +1615,8 @@ async function renderReview(view) {
               <div class="ri-reasons">${(it.reasons || []).map((r) => `<span>${esc(r.text)}</span>`).join('')}</div>
             </div>
             <div class="ri-bars">
-              <div class="bar-line"><span>记忆</span>${meter(it.retrievability, '#8fb4d9')}<b>${pct(it.retrievability)}</b></div>
-              <div class="bar-line"><span>掌握</span>${meter(it.mastery, '#9b91b8')}<b>${pct(it.mastery)}</b></div>
+              <div class="bar-line"><span>记忆</span>${meter(it.retrievability, '#355f8d')}<b>${pct(it.retrievability)}</b></div>
+              <div class="bar-line"><span>掌握</span>${meter(it.mastery, '#65558f')}<b>${pct(it.mastery)}</b></div>
             </div>
           </div>`).join('')}
       </div>
@@ -1449,6 +1632,10 @@ async function renderReview(view) {
   $$('#rSeg button').forEach((b) => b.onclick = () => {
     App.reviewSubject = b.dataset.v;
     renderReview(view);
+  });
+  $('#continueReview')?.addEventListener('click', () => {
+    const next = tasks.find(t => !t.done);
+    if (next) openTask(next);
   });
 
   $('#replanBtn').onclick = async () => {
@@ -1561,7 +1748,7 @@ function openTask(t) {
         <button class="grade-btn g3" data-grade="3"><b>良好</b><small>基本做对</small></button>
         <button class="grade-btn g4" data-grade="4"><b>轻松</b><small>很快完成</small></button>
       </div>
-    </div>`);
+    </div>`, { focus: true });
 
   $('#showAnswerBtn').onclick = () => {
     const box = $('#answerBox');
@@ -1602,7 +1789,7 @@ function showTaskResult(r) {
         <button class="btn primary" data-nav="next">继续下一题</button>
         <a class="btn ghost" href="#/graph" data-nav="graph" data-kp="${esc(r.kp_id)}">查看图谱</a>
       </div>
-    </div>`);
+    </div>`, { focus: true });
   toast(`已记录：${r.name} · ${r.status}`, 'ok');
 }
 
@@ -1648,10 +1835,7 @@ async function renderReport(view) {
         <div class="card">
           <h3>${s.personal_errors == null ? '错因分布' : '个人累计错因分布'}</h3>
 
-          <div class="donut-wrap">
-            ${donutSvg(r.type_distribution)}
-            <div class="donut-legend">${r.type_distribution.map((t, i) => `<div class="dl"><i style="background:${CHART_COLORS[i % CHART_COLORS.length]}"></i>${esc(t.type)}<b>${pct(t.ratio)}</b></div>`).join('')}</div>
-          </div>
+          ${barList(r.type_distribution)}
         </div>
       </div>
       <div class="grid-2">
@@ -1706,7 +1890,7 @@ function trendSvg(trend) {
   const bars = trend.map((t, i) => {
     const x = pad.l + (i + 0.5) * (iw / trend.length) - bw / 2;
     const h = (t.reviews / max) * ih;
-    return `<rect x="${x}" y="${pad.t + ih - h}" width="${bw}" height="${Math.max(1, h)}" rx="2" fill="rgba(143,180,217,.40)"><title>${t.date} · ${t.reviews} 次</title></rect>`;
+    return `<rect x="${x}" y="${pad.t + ih - h}" width="${bw}" height="${Math.max(1, h)}" rx="2" fill="var(--primary-soft)"><title>${t.date} · ${t.reviews} 次</title></rect>`;
   }).join('');
   const pts = trend.map((t, i) => {
     if (t.accuracy == null) return null;
@@ -1717,13 +1901,13 @@ function trendSvg(trend) {
   const line = pts.map((p, i) => `${i ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
   const ticks = [0, 0.5, 1].map((v) => {
     const y = pad.t + (1 - v) * ih;
-    return `<text x="${pad.l - 6}" y="${y + 3}" text-anchor="end" fill="#8b9bad" font-size="8">${v * 100}%</text>`;
+    return `<text x="${pad.l - 6}" y="${y + 3}" text-anchor="end" fill="var(--muted)" font-size="8">${v * 100}%</text>`;
   }).join('');
   return `<svg viewBox="0 0 ${W} ${H}" width="100%">
     ${bars}${ticks}
-    <path d="${line}" fill="none" stroke="#8fb4d9" stroke-width="1.8" stroke-linejoin="round"/>
-    ${pts.map((p) => `<circle cx="${p[0]}" cy="${p[1]}" r="2.6" fill="#8fb4d9"/>`).join('')}
-    ${trend.map((t, i) => (i % 3 === 0 ? `<text x="${pad.l + (i + 0.5) * (iw / trend.length)}" y="${H - 6}" text-anchor="middle" fill="#8b9bad" font-size="8">${t.label}</text>` : '')).join('')}
+    <path d="${line}" fill="none" stroke="var(--primary)" stroke-width="1.8" stroke-linejoin="round"/>
+    ${pts.map((p) => `<circle cx="${p[0]}" cy="${p[1]}" r="2.6" fill="var(--primary)"/>`).join('')}
+    ${trend.map((t, i) => (i % 3 === 0 ? `<text x="${pad.l + (i + 0.5) * (iw / trend.length)}" y="${H - 6}" text-anchor="middle" fill="var(--muted)" font-size="8">${t.label}</text>` : '')).join('')}
   </svg>`;
 }
 
@@ -1893,13 +2077,93 @@ function openSettings() {
   };
 }
 
+/* =========================================================
+   用户档案
+   ========================================================= */
+async function renderProfile(view) {
+  if (!App.state) await loadState();
+  const s = App.state;
+  const st = s.stats || {};
+  const prefs = s.preferences || {};
+  const par = s.parameters || {};
+  view.innerHTML = `
+    <div class="grid-2 even">
+      <section class="panel">
+        <div class="row" style="align-items:flex-start;gap:16px">
+          <span class="avatar" style="width:58px;height:58px;font-size:22px">${esc((s.user?.name || '学').charAt(0).toUpperCase())}</span>
+          <div style="min-width:0">
+            <h2 style="margin:2px 0 4px;font-size:21px">${esc(s.user?.name || '学习档案')}</h2>
+            <p class="hint">本机学习档案${s.user?.grade ? ' · ' + esc(s.user.grade) : ''}</p>
+            <p class="hint" style="margin-top:4px">所有题目、验证和复习记录保存在当前档案中。</p>
+          </div>
+        </div>
+        <div class="divider"></div>
+        <div class="row wrap">
+          <button class="btn primary" id="profileSettings" type="button">编辑学习偏好</button>
+          <button class="btn ghost" id="profileLogout" type="button">退出登录</button>
+        </div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h3>学习概况</h3><a class="panel-link" href="#/report">学习报告</a></div>
+        <div class="mini-stats">
+          <div class="mini-stat"><div class="label">连续学习</div><div class="value">${st.streak || 0}<small>天</small></div></div>
+          <div class="mini-stat"><div class="label">近七天复习</div><div class="value">${st.week_reviews || 0}<small>次</small></div></div>
+          <div class="mini-stat"><div class="label">平均掌握度</div><div class="value">${pct(st.avg_mastery || 0)}</div></div>
+        </div>
+        <div class="divider"></div>
+        <div class="gstat"><span>今日待完成</span><b>${s.plan?.remaining || 0} 项</b></div>
+        <div class="gstat"><span>题库题目</span><b>${st.questions || 0} 道</b></div>
+        <div class="gstat"><span>薄弱知识点</span><b>${st.weak_count || 0} 个</b></div>
+      </section>
+    </div>
+    <section class="panel section-gap">
+      <div class="panel-head"><h3>学习偏好</h3><button class="btn ghost sm" id="profileSettings2" type="button">修改</button></div>
+      <div class="grid-3">
+        <div><div class="label hint">先修达标线</div><b>${pct(prefs.gate ?? .6)}</b></div>
+        <div><div class="label hint">目标保留率</div><b>${pct(prefs.retention ?? .9)}</b></div>
+        <div><div class="label hint">每日每科任务</div><b>${prefs.plan_per_subject || 4} 题</b></div>
+      </div>
+      <div class="divider"></div>
+      <p class="hint">模型状态：${s.llm?.mode === 'llm' ? '已接入模型接口' : '使用规则解析'}${par.n ? ' · 自评 ' + par.n + ' 条' : ''}</p>
+    </section>`;
+  $('#profileSettings')?.addEventListener('click', openSettings);
+  $('#profileSettings2')?.addEventListener('click', openSettings);
+  $('#profileLogout')?.addEventListener('click', async () => {
+    await api('/api/logout', { method: 'POST' });
+    location.reload();
+  });
+}
+
 /* --------------------------------------------------------- boot */
+function initChrome() {
+  applyTheme(document.documentElement.dataset.theme || 'light');
+  let collapsed = false;
+  try { collapsed = localStorage.getItem('cuoti-sidebar') === '1'; } catch (e) {}
+  setSidebar(collapsed);
+  const toggle = (event) => {
+    event?.preventDefault();
+    if (window.innerWidth <= 900) {
+      document.body.classList.toggle('nav-open');
+    } else {
+      setSidebar(!document.body.classList.contains('sidebar-collapsed'));
+    }
+  };
+  $('#sidebarToggle')?.addEventListener('click', toggle);
+  $('#mobileNav')?.addEventListener('click', () => document.body.classList.add('nav-open'));
+  $('#sidebarScrim')?.addEventListener('click', closeMobileNav);
+  $('#themeToggle')?.addEventListener('click', () => {
+    applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+  });
+  $$('.nav-item, .side-link').forEach(el => el.addEventListener('click', closeMobileNav));
+}
+
 $('#settingsBtn').onclick = async()=>{if(!App.state)await loadState();openSettings();};
 
 window.addEventListener('hashchange', route);
 
 (async function boot() {
   $('#todayLabel').textContent = todayStr();
+  initChrome();
   if (!DEV) $$('[data-dev]').forEach((el) => { el.style.display = 'none'; });
   try {
     await loadState();

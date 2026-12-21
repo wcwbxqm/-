@@ -428,7 +428,7 @@ function dxRun(root, d) {
   root.innerHTML = `<div class="dx-head">
     <h3>${esc(d.subject)} · ${esc(d.name)} ${esc(d.qid)}</h3>
     <a href="#/diagnostics">所有验证</a></div>
-    <ol class="dx-progress">${['原题','对照题','迁移练习','延时复测'].map((s,i)=>`<li class="${i===step?'active':i<step?'done':''}">${i<step?'✓ ':''}${s}</li>`).join('')}</ol>
+    <ol class="dx-progress">${['原题','对照题','迁移练习','延时复测'].map((s,i)=>`<li class="${i===step?'active':i<step?'done':''}">${s}</li>`).join('')}</ol>
     <div class="dx-grid ${d.result?'with-proof':''} ${phase==='delayed'?'dx-alone':''}">
     ${d.result ? dxCounterexample(d) : ''}
     <section class="card dx-main">
