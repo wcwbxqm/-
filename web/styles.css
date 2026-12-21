@@ -427,7 +427,7 @@ kbd{font-family:var(--mono);font-size:11px;padding:1px 5px;border:1px solid var(
 .graph-svg .node{cursor:pointer;transition:opacity .2s}
 .graph-svg .node circle{stroke:var(--surface);stroke-width:1.4}
 .graph-svg .node:hover circle{stroke:var(--txt);stroke-width:1.8}
-.graph-svg .node text{font-size:10.5px;fill:var(--txt-2);pointer-events:none;text-anchor:middle;font-family:"Microsoft YaHei",sans-serif;opacity:0;transition:opacity .12s}
+.graph-svg .node text{font-size:10.5px;fill:var(--txt-2);pointer-events:none;text-anchor:middle;font-family:"Microsoft YaHei",sans-serif;opacity:.95;paint-order:stroke;stroke:var(--surface);stroke-width:2.4px;stroke-linejoin:round}
 .graph-svg .node:hover text,.graph-svg .node:focus-visible text,.graph-svg .node.hot text,.graph-svg .node.selected text,.graph-svg .node.match text,.graph-svg .node.label text{opacity:1}
 .graph-svg .node.selected circle{stroke:var(--primary);stroke-width:2.4}
 .graph-svg .node.dim{opacity:.14}
@@ -437,6 +437,16 @@ kbd{font-family:var(--mono);font-size:11px;padding:1px 5px;border:1px solid var(
 .graph-legend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;vertical-align:middle}
 .graph-side{display:flex;flex-direction:column;gap:14px;min-width:0}
 .graph-side .card{padding:16px}
+.graph-index-card{max-height:340px;overflow:auto}
+.graph-index-item{display:flex;align-items:flex-start;gap:8px;width:100%;padding:7px 0;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--txt);text-align:left;font:inherit;cursor:pointer}
+.graph-index-item:last-child{border-bottom:0}
+.graph-index-item:hover{background:var(--surface-2)}
+.graph-index-item .dot{width:8px;height:8px;border-radius:50%;flex:none;margin-top:5px}
+.graph-index-item .gi-text{min-width:0;flex:1}
+.graph-index-item b{display:block;font-size:12.5px;font-weight:600;overflow-wrap:anywhere}
+.graph-index-item small{display:block;margin-top:2px;color:var(--muted);font-size:11px;line-height:1.45}
+.graph-index-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:5px}
+.graph-index-head h3{margin:0}
 .ready-row{display:flex;align-items:center;gap:8px;padding:6px 0;font-size:12.5px}
 .ready-row .dot{width:7px;height:7px;border-radius:50%;flex:none}
 .gstat{display:flex;justify-content:space-between;font-size:12.5px;color:var(--muted);padding:4px 0}

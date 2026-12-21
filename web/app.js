@@ -1239,7 +1239,7 @@ async function renderGraph(view) {
         <span><i style="background:#a54a4a"></i>薄弱 &lt;40%</span>
         <span><i style="background:#946426"></i>待巩固 40% 至 ${pct(App.state?.preferences?.gate??.6)}</span>
         <span><i style="background:#3f7a5c"></i>达标 ≥${pct(App.state?.preferences?.gate??.6)}</span>
-        <span>拖拽平移 · 滚轮缩放 · 悬停显示名称 · 点击查看详情</span>
+        <span>拖拽平移 · 滚轮缩放 · 名称常显 · 点击查看详情</span>
       </div>
     </section>
     <aside class="graph-side" id="graphSide"></aside>
@@ -1443,6 +1443,7 @@ async function renderGraph(view) {
       renderOuter();
       side.innerHTML = `
         <div class="card">
+          <button class="btn ghost sm" type="button" id="graphBack" style="margin-bottom:10px">返回知识点列表</button>
           <div class="row" style="margin-bottom:6px">
             <span class="pill ${n.subject === '数学' ? 'cyan' : 'violet'}">${esc(n.subject)} · ${esc(n.stage)}</span>
             ${n.assessed ? `<span class="pill ${n.weak ? 'red' : 'green'}">掌握度 ${pct(n.mastery)}</span>` : '<span class="pill">暂无记录</span>'}
@@ -1473,26 +1474,53 @@ async function renderGraph(view) {
           <h3 style="font-size:13px">相关题目 <span class="pill">${(t.questions || []).length}</span></h3>
           ${(t.questions || []).length ? t.questions.map((q) => `<div class="kv" data-q="${esc(q.id)}" style="cursor:pointer;border-bottom:1px dashed var(--line)"><span>${esc(prettyMath(q.stem).slice(0, 38))}…</span></div>`).join('') : '<div class="tiny muted">该知识点暂无题目</div>'}
         </div>`;
-      $$('#graphSide [data-q]').forEach((el) => el.onclick = () => openQuestion(el.dataset.q));
+      bindSide();
     } catch (e) {
-      if (App.graphSel === id && side.isConnected) side.innerHTML = `<div class="card">${empty(esc(e.message))}</div>`;
+      if (App.graphSel === id && side.isConnected) {
+        side.innerHTML = `<div class="card"><button class="btn ghost sm" type="button" id="graphBack" style="margin-bottom:10px">返回知识点列表</button>${empty(esc(e.message))}</div>`;
+        bindSide();
+      }
     }
   }
 
-  // 默认侧栏
-  const weak = [...nodes].filter((n) => n.weak).sort((a, b) => a.mastery - b.mastery)[0];
-  side.innerHTML = `
-    <div class="card">
-      <h3>图谱概览</h3>
-      
-      <div class="gstat"><span>知识点</span><b>${nodes.length}</b></div>
-      <div class="gstat"><span>先修关联</span><b>${edges.length}</b></div>
-      <div class="gstat"><span>学科</span><b>${esc(subject)}</b></div>
-      <div class="divider"></div>
-      <p class="tiny muted" style="line-height:1.8">点击任意节点，系统会分析它的前置知识与掌握情况，并在图上高亮整条路径。</p>
-      ${weak ? `<button class="btn primary sm" id="weakBtn" style="width:100%;margin-top:10px">定位最薄弱点 · ${esc(weak.name)}</button>` : ''}
-    </div>`;
-  if (weak) $('#weakBtn').onclick = () => selectNode(weak.id);
+  function bindSide() {
+    $$('[data-q]', side).forEach((el) => el.onclick = () => openQuestion(el.dataset.q));
+    $$('[data-gnode]', side).forEach((el) => el.onclick = () => selectNode(el.dataset.gnode));
+    const back = $('#graphBack', side);
+    if (back) back.onclick = showOverview;
+  }
+
+  function showOverview() {
+    App.graphSel = null;
+    App.graphHot = null;
+    renderOuter();
+    const weak = [...nodes].filter((n) => n.weak).sort((a, b) => a.mastery - b.mastery)[0];
+    const ordered = [...nodes].sort((a, b) =>
+      String(a.chapter || '').localeCompare(String(b.chapter || ''), 'zh') ||
+      String(a.name || '').localeCompare(String(b.name || ''), 'zh'));
+    side.innerHTML = `
+      <div class="card">
+        <h3>图谱概览</h3>
+        <div class="gstat"><span>知识点</span><b>${nodes.length}</b></div>
+        <div class="gstat"><span>先修关联</span><b>${edges.length}</b></div>
+        <div class="gstat"><span>学科</span><b>${esc(subject)}</b></div>
+        <div class="divider"></div>
+        <p class="tiny muted" style="line-height:1.8">点击图上节点或右侧列表项，查看前置知识、掌握度和相关题目。</p>
+        ${edges.length === 0 ? '<p class="tiny muted" style="line-height:1.8">本学科目前没有先修边。图谱按独立知识点排布；可上传课程资料提取先修关系，或点击「归纳先修关系」生成候选后人工确认。</p>' : edges.length < nodes.length / 2 ? `<p class="tiny muted" style="line-height:1.8">本学科先修关系较少（${edges.length} 条），可继续补充课程资料或使用「归纳先修关系」。</p>` : ''}
+        ${weak ? `<button class="btn primary sm" id="weakBtn" style="width:100%;margin-top:10px">定位最薄弱点 · ${esc(weak.name)}</button>` : ''}
+      </div>
+      <div class="card graph-index-card">
+        <div class="graph-index-head"><h3>知识点列表</h3><span class="pill">${ordered.length}</span></div>
+        ${ordered.map((n) => `<button class="graph-index-item" type="button" data-gnode="${esc(n.id)}">
+          <span class="dot" style="background:${n.assessed ? masteryColor(n.mastery) : 'var(--muted)'}"></span>
+          <span class="gi-text"><b>${esc(n.name)}</b><small>${esc(n.chapter || '未分章')} · 先修 ${n.prereq_count || 0} · 后续 ${n.descendant_count || 0} · ${n.assessed ? '掌握度 ' + pct(n.mastery) : '暂无记录'}</small></span>
+        </button>`).join('')}
+      </div>`;
+    bindSide();
+    if (weak) $('#weakBtn', side).onclick = () => selectNode(weak.id);
+  }
+
+  showOverview();
 
   $('#gSubject').onchange = (e) => {
     App.graphFilter = e.target.value;
