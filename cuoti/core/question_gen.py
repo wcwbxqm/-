@@ -58,7 +58,9 @@ def generate_question(conn, kg, kp_id):
             terms = [name, *node["aliases"].split()]
             in_topic = any(t.casefold() in q["stem"].casefold() for t in terms if len(t) > 1 or t == name)
             if not in_topic and not (
-                kp_id in ("shu_youli", "shu_yiyuan", "shu_dingshi") and quality.solve(q["stem"])
+                kp_id in ("dx_jixian", "dx_yiyuanweiji", "dx_duoyuanweiji",
+                          "dx_xianxingdaishu", "dx_gailvlun", "dx_shulitongji")
+                and quality.solve(q["stem"])
             ):
                 raise ValueError()
             if quality.repeated(conn, subject, kp_id, q["stem"]):

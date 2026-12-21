@@ -61,13 +61,13 @@ class DataTest(unittest.TestCase):
         self.idx = HybridIndex(self.conn, self.kg)
 
     def test_seed_history(self):
-        self.assertIsNone(db.mastery_map(self.conn)["shu_youli"]["last_review"])
+        self.assertNotIn("shu_youli", db.mastery_map(self.conn))
         with patch.dict(os.environ, CUOTI_SEED_HISTORY="1"):
             path = self.path.with_name("seed.db")
             db.init_db(path)
             with closing(db.get_conn(path)) as c:
                 m = db.mastery_map(c)
-                self.assertEqual((m["shu_youli"]["stability"], m["shu_youli"]["reps"]), (46, 8))
+                self.assertNotIn("shu_youli", m)
                 self.assertIsNone(m["cs_ds_stack"]["last_review"])
                 self.assertEqual(personal.parameters(c)["n"], 0)
 
@@ -95,7 +95,7 @@ class DataTest(unittest.TestCase):
         self.assertLessEqual(len(hits), 193)
 
     def test_trace_branches(self):
-        ids = ["shu_erci", "shu_dingshi", "shu_erci", "cs_ds_stack"]
+        ids = ["dx_yiyuanweiji", "dx_duoyuanweiji", "dx_yiyuanweiji", "cs_ds_stack"]
         t = trace.infer(self.conn, self.kg, ids)
         self.assertEqual(len(t["branches"]), 2)
         self.assertIn("未经", t["confidence_note"])
@@ -105,7 +105,7 @@ class DataTest(unittest.TestCase):
         u = trace.apply_error_evidence(self.conn, self.kg, t)
         self.assertTrue(all(u[k]["after"] < u[k]["before"] for k in ids[:2]))
         self.assertNotIn("cs_ds_stack", u)
-        self.assertEqual(db.mastery_map(self.conn)["shu_erci"]["lapses"], 1)
+        self.assertEqual(db.mastery_map(self.conn)["dx_yiyuanweiji"]["lapses"], 1)
 
     def test_out_of_scope_model(self):
         payload = dict(
@@ -140,7 +140,7 @@ class DataTest(unittest.TestCase):
             patch.object(llm, "status", return_value={"enabled": True}),
             patch.object(llm, "chat_json", return_value=new),
         ):
-            generate = lambda: question_gen.generate_question(self.conn, self.kg, "shu_youli")
+            generate = lambda: question_gen.generate_question(self.conn, self.kg, "dx_xianxingdaishu")
             self.assertEqual(generate()["verification"], "本地验算")
             self.assertNotEqual(generate()["stem"], new["stem"])
             new.update(stem="计算 220+120", answer="1256")
@@ -213,7 +213,7 @@ class DataTest(unittest.TestCase):
         self.assertTrue(pars["memory_fitted"])
         self.assertLess(pars["scale"], 1)
         db.save_preferences(c, dict(gate=0.7, retention=0.95, focus="提高"))
-        result = grade_review(c, self.kg, "shu_erci", 3)
+        result = grade_review(c, self.kg, "dx_yiyuanweiji", 3)
         self.assertEqual(result["parameters"]["gate"], 0.7)
         self.assertEqual(result["parameters"]["target"], 0.95)
         self.assertEqual(personal.parameters(c)["n"], 51)
@@ -554,12 +554,12 @@ class HttpTest(unittest.TestCase):
         )
         self.call("/api/capture", dict(text="题干"), status=400)
         self.call("/api/capture", dict(subject="数学", image="bad image"), status=400)
-        base = dict(subject="数学", stem="计算 2+3", answer="5", kp_ids=["shu_youli"])
+        base = dict(subject="数学", stem="计算 2+3", answer="5", kp_ids=["dx_xianxingdaishu"])
         for bad in ({"analysis": {}}, {"solution_steps": "步骤一"}, {"solution_steps": [{}]}):
             self.call("/api/questions", {**base, **bad}, status=400)
 
     def test_concurrent_once(self):
-        payload = dict(subject="数学", stem="解方程 5x-6=39", kp_ids=["shu_yiyuan"], question_type="错题")
+        payload = dict(subject="数学", stem="解方程 5x-6=39", kp_ids=["dx_yiyuanweiji"], question_type="错题")
         with ThreadPoolExecutor(4) as pool:
             responses = list(pool.map(lambda _: self.call("/api/questions", payload), range(4)))
         self.assertEqual(sum(bool(x.get("duplicate")) for x in responses), 3)
@@ -608,7 +608,7 @@ class HttpTest(unittest.TestCase):
         body = dict(
             subject="算法研讨", stem="求该递归式的时间复杂度", question_type="普通题", custom_kp="递归式"
         )
-        self.call("/api/questions", {**body, "kp_ids": ["shu_erci"]}, status=400)
+        self.call("/api/questions", {**body, "kp_ids": ["dx_jixian"]}, status=400)
         q = self.call("/api/questions", body)
         self.assertFalse(q["mastery_updates"])
         self.assertEqual(q["question"]["answer_status"], "待补答案")
@@ -616,7 +616,7 @@ class HttpTest(unittest.TestCase):
         self.assertNotIn("算法研讨", self.call("/api/state", token=self.second)["subjects"])
         self.call(
             "/api/questions",
-            dict(subject="数学", stem="计算 1+1", answer="4", kp_ids=["shu_youli"]),
+            dict(subject="数学", stem="计算 1+1", answer="4", kp_ids=["dx_xianxingdaishu"]),
             status=400,
         )
 
@@ -664,7 +664,7 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(rows[0]["kp_name"], "顺序表与数组")
         self.assertEqual(search(q="Q139", subject="物理"), [])
         self.assertEqual(search(q="Q139", kp="cs_ds_stack"), [])
-        self.assertEqual(search(q="Q1")[0]["id"], "Q001")
+        self.assertEqual(search(q="Q033")[0]["id"], "Q033")
         self.assertEqual(search(q="Q999999"), [])
         self.assertTrue(search(q="顺序表"))
 
@@ -768,7 +768,7 @@ class HttpTest(unittest.TestCase):
         body = dict(kp_id="cs_ds_complexity", mastery=0.85)
         self.call(path, body, token="", status=401)
         self.call("/api/questions/Q999999/simulate", body, status=404)
-        self.call(path, {**body, "kp_id": "shu_erci"}, status=400)
+        self.call(path, {**body, "kp_id": "dx_jixian"}, status=400)
         self.call(path, {**body, "kp_id": "cs_ds_stack"}, status=400)
         for value in (-1, 1.1, True, "0.6", None):
             self.call(path, {**body, "mastery": value}, status=400)

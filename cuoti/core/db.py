@@ -14,6 +14,8 @@ from . import seed_kg
 from .config import DB_PATH, FSRS_DECAY, FSRS_FACTOR, PREREQ_GATE, REVIEW_TARGET
 from .embed import pack, vectorize
 
+SCHOOL_STAGES = ("小学", "初中", "高中")
+
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS seen(subject TEXT, fingerprint TEXT, qid TEXT, PRIMARY KEY(subject,fingerprint));
@@ -222,8 +224,10 @@ def init_db(db_path: Path | str | None = None, reset: bool = False, *, with_demo
 
 
 def _retire_high_school_samples(conn):
-    """删除所有关联高中知识点的题目及其学习记录；高中知识点随后一并清理。"""
-    high = {row[0] for row in conn.execute("SELECT id FROM knowledge_points WHERE stage='高中'")}
+    """删除所有中小学阶段知识点的题目及其学习记录；知识点随后一并清理。"""
+    high = {row[0] for row in conn.execute(
+        "SELECT id FROM knowledge_points WHERE stage IN (?,?,?)", SCHOOL_STAGES
+    )}
     if not high:
         return
     question_ids = []
@@ -249,8 +253,10 @@ def _retire_high_school_samples(conn):
 
 
 def _remove_high_school_kps(conn: sqlite3.Connection) -> None:
-    """彻底移除高中知识点及其图谱、掌握度、笔记和诊断引用。"""
-    high = {row[0] for row in conn.execute("SELECT id FROM knowledge_points WHERE stage='高中'")}
+    """彻底移除中小学阶段知识点及其图谱、掌握度、笔记和诊断引用。"""
+    high = {row[0] for row in conn.execute(
+        "SELECT id FROM knowledge_points WHERE stage IN (?,?,?)", SCHOOL_STAGES
+    )}
     if not high:
         return
     with conn:
@@ -326,8 +332,9 @@ def _seed(conn: sqlite3.Connection) -> None:
         (USER_ID, USER_NAME, "大学", now_str()),
     )
 
-    # 高中知识点不再进入新档案；旧档案由 _remove_high_school_kps 清理。
-    high = {nid for nid, _name, _subject, stage, *_rest in seed_kg.NODES if stage == "高中"}
+    # 中小学阶段知识点不再进入新档案；旧档案由 _remove_high_school_kps 清理。
+    high = {nid for nid, _name, _subject, stage, *_rest in seed_kg.NODES
+            if stage in SCHOOL_STAGES}
 
     # 知识点
     for nid, name, subject, stage, chapter, aliases, desc in seed_kg.NODES:
@@ -510,9 +517,7 @@ def all_kps(conn: sqlite3.Connection) -> list[dict]:
     return dicts(
         conn.execute(
             """SELECT id,name,subject,stage,chapter,aliases,description,embedding FROM knowledge_points k
-               WHERE stage IS NOT '高中'
-                  OR EXISTS (SELECT 1 FROM questions q WHERE q.kp_primary=k.id OR instr(q.kp_tags, '"'||k.id||'"')>0)
-                  OR EXISTS (SELECT 1 FROM study_notes n WHERE n.kp=k.id)"""
+               WHERE stage IS NULL OR stage NOT IN ('小学','初中','高中')"""
         )
     )
 

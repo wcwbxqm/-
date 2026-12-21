@@ -60,7 +60,7 @@ class StudyTests(unittest.TestCase):
             ).fetchone()[0]
             self.assertEqual(len(plan["course_items"]), expected)
         math = get_plan(self.c, self.kg, subject="数学")["course_items"]
-        seed_item = next(q for q in math if q["qid"] == "Q001")
+        seed_item = next(q for q in math if q["qid"] == "Q033")
         task = task_for_record(self.c, self.kg, seed_item["qid"], seed_item["kp"], "数学")
         self.assertTrue(task["personal"])
         self.assertTrue(task["stem"])
@@ -134,7 +134,7 @@ class StudyTests(unittest.TestCase):
             self.assertTrue(study.analyze_work(self.c, self.kg, SUBJECT, body)["uncertain"])
             reply.return_value["quote"] = "1000 × 4"
             self.assertEqual(study.analyze_work(self.c, self.kg, SUBJECT, body)["kp"], ARRAY)
-            reply.return_value["kp"] = "shu_youli"
+            reply.return_value["kp"] = "dx_xianxingdaishu"
             self.assertTrue(study.analyze_work(self.c, self.kg, SUBJECT, body)["uncertain"])
         self.assertFalse(study.notes(self.c, "Q139"))
 
@@ -172,7 +172,7 @@ class StudyTests(unittest.TestCase):
         self.exam()
         self.assertEqual(self.plan()["exam"]["missing"], 1)
         self.assertGreater(self.plan()["total"], 0)
-        for action in (lambda: self.note(kp="shu_youli"), lambda: self.note(work="", correction=""),
+        for action in (lambda: self.note(kp="dx_xianxingdaishu"), lambda: self.note(work="", correction=""),
                        lambda: self.exam(minutes=1), lambda: self.exam(days=-1),
                        lambda: self.exam(chapters=["无关章节"]),
                        lambda: task_for_record(self.c, self.kg, "Q139", ARRAY, SUBJECT),

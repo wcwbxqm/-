@@ -98,7 +98,7 @@ def main():
     code, st = get_json("/api/state")
     check(
         "GET /api/state",
-        code == 200 and st["stats"]["questions"] == 172 and {q["subject"]: q["total"] for q in st["courses"]} == {"分布式计算": 11, "计算机图形学": 11},
+        code == 200 and st["stats"]["questions"] == 160 and {q["subject"]: q["total"] for q in st["courses"]} == {"分布式计算": 11, "计算机图形学": 11},
         f"questions={st['stats']['questions']}",
     )
     check(
@@ -115,18 +115,18 @@ def main():
     code, kg = get_json("/api/kg")
     check(
         "GET /api/kg",
-        code == 200 and len(kg["nodes"]) == 105 and len(kg["edges"]) == 97,
+        code == 200 and len(kg["nodes"]) == 81 and len(kg["edges"]) == 63,
         f"nodes={len(kg['nodes'])}, edges={len(kg['edges'])}",
     )
 
-    code, tr = get_json("/api/kg/trace?kp=shu_ercizonghe")
+    code, tr = get_json("/api/kg/trace?kp=dx_duoyuanweiji")
     names = [c["name"] for c in tr["chain"]]
     check(
-        "溯源链 Q001 案例",
+        "溯源链大学数学案例",
         code == 200
-        and tr["start_name"] == "因式分解"
-        and tr["root_name"] == "二次函数顶点式与最值"
-        and len(names) == 5,
+        and tr["start_name"] == "极限与连续"
+        and tr["root_name"] == "一元微积分"
+        and len(names) == 3,
         " -> ".join(names),
     )
 
@@ -139,33 +139,30 @@ def main():
         },
     )
     u = cap.get("understanding") or {}
-    kp0 = (u.get("knowledge_points") or [{}])[0]
     check(
         "POST /api/capture（演示图）",
         code == 200
         and cap["capture"]["engine"] == "rapidocr"
-        and cap["capture"]["text"] != ""
-        and kp0.get("id") == "shu_dingshi",
-        f"kp={kp0.get('name')} conf={u.get('confidence')}",
+        and cap["capture"]["text"] != "",
+        f"subject={u.get('subject')} conf={u.get('confidence')}",
     )
     check(
         "图像质检与公式识别", cap["capture"]["quality"]["score"] > 0 and len(cap["capture"]["formulas"]) >= 1
     )
 
     payload = {
-        "subject": u.get("subject", "数学"),
-        "stem": u.get("stem", ""),
-        "formulas": u.get("formulas", []),
-        "answer": u.get("answer", ""),
-        "error_type": u.get("error_type", "程序性错误"),
-        "error_cause": u.get("error_cause", ""),
-        "difficulty": u.get("difficulty", 0.5),
-        "kp_ids": [k["id"] for k in u["knowledge_points"][:2]],
-        "solution_steps": u.get("solution_steps", []),
-        "image_path": cap["capture"].get("image_url", ""),
-        "ocr_engine": cap["capture"].get("engine", "demo"),
-        "ocr_confidence": cap["capture"].get("confidence", 1.0),
-        "engine": u.get("engine", "offline-rule"),
+        "subject": "数学",
+        "stem": "求极限 lim(x→0) sin(x)/x，并说明依据。",
+        "formulas": [],
+        "answer": "1",
+        "error_type": "概念性错误",
+        "error_cause": "极限定义不清",
+        "difficulty": 0.5,
+        "kp_ids": ["dx_yiyuanweiji"],
+        "solution_steps": [],
+        "image_path": "",
+        "ocr_engine": "manual",
+        "ocr_confidence": 1.0,
     }
     code, saved = post_json("/api/questions", payload)
     q = saved.get("question") or {}
@@ -173,7 +170,7 @@ def main():
     chain = [c["name"] for c in t.get("chain", [])]
     new_id = q.get("id", "")
     check("POST /api/questions 入库", code == 200 and new_id.startswith("Q") and new_id != "", new_id)
-    check("保存后生成补漏链", t.get("start_name") == "因式分解" and "配方法" in chain, " -> ".join(chain))
+    check("保存后生成补漏链", t.get("start_name") == "极限与连续" and "一元微积分" in chain, " -> ".join(chain))
     check(
         "统一保存为普通题且不扣掌握度",
         q.get("question_type") == "普通题" and not (saved.get("mastery_updates") or {}),

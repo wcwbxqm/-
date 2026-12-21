@@ -239,13 +239,15 @@ class CourseTest(unittest.TestCase):
         self.assertEqual([r[0] for r in sizes], [1,5,5,6,6])
 
     def test_sample_retirement_and_migration(self):
-        self.assertEqual(self.c.execute("SELECT count(*) FROM questions").fetchone()[0], 150)
+        self.assertEqual(self.c.execute("SELECT count(*) FROM questions").fetchone()[0], 138)
+        self.assertIsNone(db.get_question(self.c, "Q001"))
         self.assertIsNone(db.get_question(self.c, "Q011"))
         self.assertIsNotNone(db.get_question(self.c, "Q033"))
         self.assertIsNotNone(db.get_question(self.c, "Q139"))
-        self.assertFalse(any(n["stage"] == "高中" for n in KnowledgeGraph.load(self.c).nodes.values()))
+        self.assertFalse(any(n["stage"] in ("小学", "初中", "高中")
+                             for n in KnowledgeGraph.load(self.c).nodes.values()))
         self.assertEqual(self.c.execute(
-            "SELECT count(*) FROM knowledge_points WHERE stage='高中'").fetchone()[0], 0)
+            "SELECT count(*) FROM knowledge_points WHERE stage IN ('小学','初中','高中')").fetchone()[0], 0)
         with self.c:
             self.c.execute("DELETE FROM settings WHERE k='course_bank_v1'")
             self.c.execute(
