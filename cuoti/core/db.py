@@ -187,6 +187,7 @@ def init_db(db_path: Path | str | None = None, reset: bool = False, *, with_demo
     _seed(conn)
     _split_408_courses(conn)
     _retire_high_school_samples(conn)
+    _remove_high_school_kps(conn)
     from .quality import index_question
 
     if not conn.execute("SELECT 1 FROM settings WHERE k='index_v2'").fetchone():
@@ -205,7 +206,7 @@ def init_db(db_path: Path | str | None = None, reset: bool = False, *, with_demo
 
 
 def _retire_high_school_samples(conn):
-    """删除所有关联高中知识点的题目及其学习记录；高中知识点作为先修仍保留。"""
+    """删除所有关联高中知识点的题目及其学习记录；高中知识点随后一并清理。"""
     high = {row[0] for row in conn.execute("SELECT id FROM knowledge_points WHERE stage='高中'")}
     if not high:
         return
@@ -228,6 +229,28 @@ def _retire_high_school_samples(conn):
             conn.executemany(f"DELETE FROM {table} WHERE {column}=?",
                              [(qid,) for qid in question_ids])
         conn.executemany("DELETE FROM questions WHERE id=?", [(qid,) for qid in question_ids])
+        conn.execute("DELETE FROM plans")
+
+
+def _remove_high_school_kps(conn: sqlite3.Connection) -> None:
+    """彻底移除高中知识点及其图谱、掌握度、笔记和诊断引用。"""
+    high = {row[0] for row in conn.execute("SELECT id FROM knowledge_points WHERE stage='高中'")}
+    if not high:
+        return
+    with conn:
+        for kid in high:
+            conn.execute("DELETE FROM kp_edges WHERE src=? OR dst=?", (kid, kid))
+            conn.execute("DELETE FROM mastery WHERE kp_id=?", (kid,))
+            conn.execute("DELETE FROM evidence WHERE kp=?", (kid,))
+            conn.execute("DELETE FROM diagnostic_observations WHERE kp_id=?", (kid,))
+            conn.execute("DELETE FROM study_notes WHERE kp=?", (kid,))
+            conn.execute("DELETE FROM reviews WHERE kp_id=?", (kid,))
+            conn.execute("DELETE FROM course_topics WHERE kp_id=?", (kid,))
+            conn.execute(
+                "DELETE FROM traces WHERE target_kp=? OR root_cause=? OR chain LIKE ?",
+                (kid, kid, f'%"{kid}"%'),
+            )
+        conn.executemany("DELETE FROM knowledge_points WHERE id=?", [(kid,) for kid in high])
         conn.execute("DELETE FROM plans")
 
 
@@ -287,8 +310,13 @@ def _seed(conn: sqlite3.Connection) -> None:
         (USER_ID, USER_NAME, "大学", now_str()),
     )
 
+    # 高中知识点不再进入新档案；旧档案由 _remove_high_school_kps 清理。
+    high = {nid for nid, _name, _subject, stage, *_rest in seed_kg.NODES if stage == "高中"}
+
     # 知识点
     for nid, name, subject, stage, chapter, aliases, desc in seed_kg.NODES:
+        if nid in high:
+            continue
         extra = seed_kg.ALIAS_EXTRA.get(nid, [])
         alias_text = " ".join(dict.fromkeys(list(aliases) + extra))
         emb = vectorize(f"{name} {alias_text} {desc}")
@@ -300,11 +328,15 @@ def _seed(conn: sqlite3.Connection) -> None:
 
     # 依赖边
     for src, dst, w in seed_kg.EDGES:
+        if src in high or dst in high:
+            continue
         conn.execute("INSERT OR REPLACE INTO kp_edges(src,dst,weight) VALUES(?,?,?)", (src, dst, w))
 
     # 初始掌握度：只给未复习先验，不写入任何历史复习记录
     q_kp = {q[5] for q in seed_kg.QUESTIONS}
     for nid, *_rest in seed_kg.NODES:
+        if nid in high:
+            continue
         prior = seed_kg.MASTERY_SEED.get(nid)
         p0 = prior[0] if prior else (0.55 if nid in q_kp else 0.66)
         stability, difficulty, last, due, reps, lapses = 1.0, 4.8, None, None, 0, 0
@@ -326,6 +358,8 @@ def _seed(conn: sqlite3.Connection) -> None:
     )
     # 种子错题
     for qid, subject, stem, formula, answer, kp, etype, ecause, diff, days_ago in seed_kg.QUESTIONS:
+        if kp in high:
+            continue
         plain, formulas = _stem_parts(stem)
         emb = vectorize(stem)
         created = (now - timedelta(days=days_ago)).strftime("%Y-%m-%d %H:%M:%S")

@@ -159,8 +159,14 @@ class CourseTest(unittest.TestCase):
         self.assertIsNotNone(db.get_question(self.c, "Q033"))
         self.assertIsNotNone(db.get_question(self.c, "Q139"))
         self.assertFalse(any(n["stage"] == "高中" for n in KnowledgeGraph.load(self.c).nodes.values()))
+        self.assertEqual(self.c.execute(
+            "SELECT count(*) FROM knowledge_points WHERE stage='高中'").fetchone()[0], 0)
         with self.c:
             self.c.execute("DELETE FROM settings WHERE k='course_bank_v1'")
+            self.c.execute(
+                "INSERT INTO knowledge_points(id,name,subject,stage,chapter,aliases,description) "
+                "VALUES('gs_hanshu','函数概念与性质','数学','高中','函数','函数','旧高中知识点')"
+            )
             for qid, source in [("Q011","seed"), ("Q012","seed"), ("Q013","seed"), ("Q200","user")]:
                 self.c.execute("""INSERT INTO questions(id,subject,stem,kp_primary,source)
                                  VALUES(?,'数学','原题','gs_hanshu',?)""", (qid,source))
@@ -176,7 +182,7 @@ class CourseTest(unittest.TestCase):
             "SELECT count(*) FROM study_notes WHERE qid IN ('Q011','Q012','Q013','Q200')"
         ).fetchone()[0], 0)
         self.assertIsNone(self.c.execute("SELECT 1 FROM seen WHERE qid='Q011'").fetchone())
-        self.assertTrue(self.c.execute(
+        self.assertIsNone(self.c.execute(
             "SELECT 1 FROM knowledge_points WHERE id='gs_hanshu'").fetchone())
         self.assertFalse(KnowledgeGraph.load(self.c).has("gs_hanshu"))
         self.assertEqual(self.c.execute("PRAGMA foreign_key_check").fetchall(), [])
