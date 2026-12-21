@@ -6,7 +6,8 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, timedelta
 
-from . import diagnostics, trace as trace_mod
+from . import courses, diagnostics, study, trace as trace_mod
+from .plan import get_plan
 from .db import USER_ID, get_preferences, mastery_map, now_str
 from .kg import KnowledgeGraph
 from .scheduler import due_items, readiness
@@ -96,31 +97,48 @@ def weekly(conn: sqlite3.Connection, kg: KnowledgeGraph, user_id: str = USER_ID)
         if "error" not in t:
             traces.append(t)
 
-    due = due_items(conn, kg, user_id, limit=5)
+    progress = courses.counts(conn)
     plan = []
-    for item in due["items"]:
-        plan.append(
-            {
-                "kp_id": item["kp_id"],
-                "name": item["name"],
-                "reason": item["reason"],
-                "action": item["action"],
-                "priority": item["priority"],
-                "minutes": 8 if item["mastery"] < 0.5 else 6,
-            }
-        )
+    if progress:
+        active = {row[0] for row in conn.execute(
+            "SELECT subject FROM study_exams WHERE deadline>=?", (end[:10],))}
+        for course in progress:
+            sub = course["subject"]
+            if active and sub not in active:
+                continue
+            today = get_plan(conn, kg, user_id, subject=sub, max_questions=prefs["plan_per_subject"])
+            for task in today["tasks"]:
+                if not task["done"]:
+                    plan.append(dict(kp_id=task["kp_id"], name=sub+" · "+task["kp_name"],
+                                     reason=task["reason"], action=task["kind"], minutes=task["minutes"]))
+    else:
+        for item in due_items(conn, kg, user_id, limit=5)["items"]:
+            plan.append(dict(kp_id=item["kp_id"], name=item["name"], reason=item["reason"],
+                             action=item["action"], minutes=8 if item["mastery"] < .5 else 6))
 
     trend = _trend(conn, user_id, days=14)
-    mastery_avg = sum(float(m.get("p_mastery", 0.5)) for m in m_map.values()) / len(m_map) if m_map else 0.0
-
-    diagnosis = _diagnose(weak, type_dist, traces, accuracy)
+    evidence = study.assessed(conn)
+    values = [m["p_mastery"] for k, m in m_map.items() if k in evidence and kg.has(k)]
+    mastery_avg = sum(values) / len(values) if values else 0.0
+    paper_count = conn.execute(
+        "SELECT COUNT(*) FROM paper_results WHERE created BETWEEN ? AND ?", (start, end)).fetchone()[0]
+    if progress:
+        practiced = sum(c["practiced"] for c in progress)
+        total = sum(c["total"] for c in progress)
+        retry = practiced - sum(c["passed"] for c in progress)
+        diagnosis = (f"个人题目已练 {practiced} / {total} 道，其中 {retry} 道需巩固。"
+                     f"近七天完成 {paper_count} 次整卷自测。")
+    else:
+        diagnosis = "还没有个人题目。可从课程练习导入题库，或自行录入课程题目。"
     hours = sum(p["minutes"] for p in plan) / 60.0
 
     return {
         "generated_at": now_str(),
         "week_label": label,
         "period": {"start": start[:10], "end": end[:10]},
+        "courses": progress,
         "summary": {
+            "paper_count": paper_count, "assessed": len(values),
             "total_questions": int(total_q),
             "personal_errors": personal_errors,
             "new_questions": count,
@@ -130,7 +148,7 @@ def weekly(conn: sqlite3.Connection, kg: KnowledgeGraph, user_id: str = USER_ID)
             "target_retention": prefs["retention"],
             "gate": prefs["gate"],
             "mastery_avg": round(mastery_avg, 3),
-            "weak_count": sum(1 for m in m_map.values() if float(m.get("p_mastery", 0.5)) < prefs["gate"]),
+            "weak_count": sum(v < prefs["gate"] for v in values),
             "planned_minutes": round(hours * 60),
         },
         "diagnostics": diagnostics.stats(conn),
@@ -211,7 +229,7 @@ def _diagnose(weak: list[dict], types: list[dict], traces: list[dict], accuracy:
 def to_markdown(report: dict) -> str:
     s = report["summary"]
     lines = [
-        f"# 错题溯源 · 周诊断报告（{report['week_label']}）",
+        f"# 课程备考 · 学习周报（{report['week_label']}）",
         "",
         f"> 生成时间：{report['generated_at']}　数据范围：{report['period']['start']} 至 {report['period']['end']}",
         "",
@@ -224,8 +242,9 @@ def to_markdown(report: dict) -> str:
         f"| 本周新增错题 | {s['new_questions']} |",
         f"| 完成复习 | {s['reviews_done']} 次 |",
         f"| 自评通过率 | {s['accuracy']:.0%} |" if s["reviews_done"] else "| 自评通过率 | 暂无自评记录 |",
-        f"| 全图平均掌握度 | {s['mastery_avg']:.0%} |",
-        f"| 全图薄弱知识点 | {s['weak_count']} 个 |",
+        f"| 平均掌握度 | {s['mastery_avg']:.0%} |" if s.get("assessed", 1) else "| 平均掌握度 | 暂无记录 |",
+        *[f"| {c['subject']}已练 | {c['practiced']} / {c['total']} 题 |" for c in report.get("courses", [])],
+        f"| 低于达标线的知识点 | {s['weak_count']} 个 |",
         f"| 建议用时 | {s['planned_minutes']} 分钟 |",
         "",
         "## 二、诊断结论",

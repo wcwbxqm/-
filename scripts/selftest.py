@@ -98,7 +98,7 @@ def main():
     code, st = get_json("/api/state")
     check(
         "GET /api/state",
-        code == 200 and st["stats"]["questions"] == 170,
+        code == 200 and st["stats"]["questions"] == 150,
         f"questions={st['stats']['questions']}",
     )
     check(
@@ -115,7 +115,7 @@ def main():
     code, kg = get_json("/api/kg")
     check(
         "GET /api/kg",
-        code == 200 and len(kg["nodes"]) == 119 and len(kg["edges"]) == 152,
+        code == 200 and len(kg["nodes"]) == 84 and len(kg["edges"]) == 97,
         f"nodes={len(kg['nodes'])}, edges={len(kg['edges'])}",
     )
 
@@ -227,7 +227,7 @@ def main():
         f"new={rep['summary']['new_questions']} plan={len(rep['plan'])}",
     )
     code, md = get("/api/report/weekly?format=md")
-    check("报告 Markdown 导出", code == 200 and "# 错题溯源" in md and "溯源链" in md)
+    check("报告 Markdown 导出", code == 200 and "# 课程备考" in md and "溯源链" in md)
 
     code, bench = get_json("/api/bench")
     check(

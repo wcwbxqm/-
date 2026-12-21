@@ -119,20 +119,23 @@ def analyze_work(conn, kg, subject, body):
     return {"quote": quote, "reason": reason, "kp": result["kp"]}
 
 
-def records(conn, kg, subject):
+def records(conn, kg, subject, include_all=False):
     # 一道错题有分问记录后，整题占位自动退出。样题仅在本人主动记录后出现。
     rows = conn.execute("""
-        SELECT q.id AS qid,q.stem,q.answer,q.analysis,q.kp_primary,q.source,q.error_cause,
+        SELECT q.id AS qid,q.stem,q.answer,q.analysis,q.kp_primary,q.source,q.error_cause,q.question_type,i.paper,i.detail,
                COALESCE(n.kp,q.kp_primary) AS kp,COALESCE(n.part,'整题') AS part,
                n.work,n.correction,COALESCE(n.updated,q.created_at) AS updated
         FROM questions q LEFT JOIN study_notes n ON n.qid=q.id
-        WHERE q.subject=? AND (n.qid IS NOT NULL OR (q.source='user' AND q.question_type='错题'))
-        ORDER BY updated DESC,q.id,n.rowid""", (subject,))
+        LEFT JOIN paper_items i ON i.qid=q.id
+        WHERE q.subject=? AND (n.qid IS NOT NULL OR (q.source='user' AND (? OR q.question_type='错题')))
+        ORDER BY i.paper IS NULL,i.paper,i.number,updated DESC,q.id,n.rowid""", (subject, int(include_all)))
     for row in rows:
         item = dict(row)
         if not kg.has(item["kp"]) or kg.node(item["kp"])["subject"] != subject:
             continue
-        item["chapter"] = chapter(kg.node(item["kp_primary"]))
+        item["chapter"] = item["paper"] or chapter(kg.node(item["kp_primary"]))
+        detail = item.pop("detail")
+        item["score"] = sum(json.loads(detail)["points"]) if detail else 0
         item["name"] = kg.name(item["kp"])
         item["confirmed"] = item["work"] is not None
         yield item
@@ -186,7 +189,8 @@ def overview(conn, kg, subject):
                 path.append((edge["depth"], -edge["weight"], parent, edge["path"][::-1]))
         row["prereqs"] = [k for k, _ in kg.direct_prereqs(kid)]
         row["path"] = min(path)[-1] if path else [kid]
-    return {"topics": list(topics.values()), "errors": errors, "goal": goal(conn, subject),
+    papers = [r[0] for r in conn.execute("SELECT DISTINCT paper FROM paper_items WHERE subject=? ORDER BY paper", (subject,))]
+    return {"topics": list(topics.values()), "papers": papers, "errors": errors, "goal": goal(conn, subject),
             "subject": subject, "gate": gate, "model": llm.status()["enabled"]}
 
 
@@ -214,6 +218,7 @@ def save_goal(conn, kg, subject, body):
         if type(minutes) is not int or not 10 <= minutes <= 480:
             raise ValueError("每天的复习时间须为 10 至 480 分钟")
         allowed = {chapter(n) for n in kg.nodes.values() if n["subject"] == subject}
+        allowed.update(r[0] for r in conn.execute("SELECT DISTINCT paper FROM paper_items WHERE subject=?", (subject,)))
         chapters = body.get("chapters", [])
         if not isinstance(chapters, list) or any(not isinstance(c, str) or c not in allowed for c in chapters):
             raise ValueError("考试范围含其他学科的章节")

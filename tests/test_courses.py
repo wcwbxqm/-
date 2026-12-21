@@ -1,0 +1,140 @@
+"""生成的测试题不依赖任何个人课程文件。"""
+from datetime import date, timedelta
+from pathlib import Path
+import json
+import tempfile
+import unittest
+
+from cuoti.core import courses, db, study, study_api
+from cuoti.core.kg import KnowledgeGraph
+from cuoti.core.plan import get_plan, task_for_record
+
+
+SUB = "测试课程"
+PAPER = "第一套"
+
+
+def fixture():
+    items = []
+    for i, (paper, points) in enumerate([(PAPER, [20, 30]), (PAPER, [50]), ("第二套", [100])], 1):
+        items.append(dict(paper=paper, number=i, points=points, topic="考点"+str(i),
+                          title="第"+str(i)+"个问题", stem=f"写出正整数 {i} 的平方。",
+                          answer=str(i*i), analysis="将它与自身相乘。"))
+    return dict(format="course-v1", subject=SUB, questions=items)
+
+
+class CourseTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "case.db"
+        db.init_db(self.path)
+        self.c = db.get_conn(self.path)
+        self.addCleanup(self.c.close)
+
+    def install(self):
+        with self.c:
+            result = courses.import_course(self.c, fixture())
+        self.assertEqual(result["added"], 3)
+        self.kg = KnowledgeGraph.load(self.c)
+        return courses.course(self.c, self.kg, SUB)["items"]
+
+    def test_sample_retirement_and_migration(self):
+        self.assertEqual(self.c.execute("SELECT count(*) FROM questions").fetchone()[0], 150)
+        self.assertIsNone(db.get_question(self.c, "Q011"))
+        self.assertIsNotNone(db.get_question(self.c, "Q033"))
+        self.assertIsNotNone(db.get_question(self.c, "Q139"))
+        self.assertFalse(any(n["stage"] == "高中" for n in KnowledgeGraph.load(self.c).nodes.values()))
+        with self.c:
+            self.c.execute("DELETE FROM settings WHERE k='course_bank_v1'")
+            for qid, source in [("Q011","seed"), ("Q012","seed"), ("Q013","seed"), ("Q200","user")]:
+                self.c.execute("""INSERT INTO questions(id,subject,stem,kp_primary,source)
+                                 VALUES(?,'数学','原题','gs_hanshu',?)""", (qid,source))
+            self.c.execute("UPDATE questions SET answer='a_n=2n+1' WHERE id='Q011'")
+            self.c.execute("UPDATE questions SET answer='我的修改' WHERE id='Q013'")
+            self.c.execute("INSERT INTO study_notes VALUES('Q012','整题','gs_hanshu','原作答','订正','2026-01-01')")
+            self.c.execute("INSERT INTO seen VALUES('数学','fingerprint','Q011')")
+        db.init_db(self.path)
+        db.init_db(self.path)
+        self.assertIsNone(db.get_question(self.c,"Q011"))
+        self.assertIsNone(self.c.execute("SELECT 1 FROM seen WHERE qid='Q011'").fetchone())
+        self.assertEqual(study.notes(self.c, "Q012")[0]["work"], "原作答")
+        self.assertEqual(db.get_question(self.c,"Q013")["answer"], "我的修改")
+        self.assertEqual(db.get_question(self.c,"Q013")["source"], "user")
+        self.assertEqual(db.get_question(self.c, "Q200")["source"], "user")
+        self.assertTrue(KnowledgeGraph.load(self.c).has("gs_hanshu"))
+        self.assertEqual(self.c.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_import_not_mistakes_or_practice(self):
+        rows = self.install()
+        self.assertTrue(all(q["status"]=="new" and q["question_type"]=="普通题" for q in rows))
+        self.assertEqual(study.overview(self.c, self.kg, SUB)["errors"], [])
+        self.assertEqual(study.assessed(self.c), set())
+        self.assertEqual(courses.counts(self.c)[0]["practiced"], 0)
+        self.assertEqual(get_plan(self.c, self.kg, subject=SUB, max_questions=2)["total"], 2)
+        q = rows[0]
+        task = task_for_record(self.c, self.kg, q["id"], q["kp_primary"], SUB)
+        self.assertEqual(task["paper_item"]["points"], [20,30])
+        with self.assertRaises(ValueError):
+            task_for_record(self.c, self.kg, q["id"], rows[1]["kp_primary"], SUB)
+
+    def test_reimport_retains_edits_and_rejects_conflict(self):
+        rows = self.install()
+        with self.c:
+            self.c.execute("UPDATE questions SET answer='个人订正' WHERE id=?", (rows[0]["id"],))
+            self.assertEqual(courses.import_course(self.c,fixture())["existing"], 3)
+        self.assertEqual(db.get_question(self.c,rows[0]["id"])["answer"], "个人订正")
+        data = fixture()
+        data["questions"][0]["stem"] = "不同题目"
+        with self.assertRaises(ValueError), self.c:
+            courses.import_course(self.c, data)
+
+    def test_invalid_import_is_atomic(self):
+        data = fixture()
+        data["questions"][-1]["points"] = [0]
+        with self.assertRaises(ValueError), self.c:
+            courses.import_course(self.c, data)
+        self.assertEqual(courses.counts(self.c), [])
+        self.assertFalse(self.c.execute("SELECT 1 FROM knowledge_points WHERE subject=?",(SUB,)).fetchone())
+
+    def test_scope_budget_and_first_study(self):
+        rows = self.install()
+        study.save_goal(self.c,self.kg,SUB,dict(minutes=10,deadline=date.today().isoformat(),chapters=["第二套"]))
+        p = get_plan(self.c,self.kg,subject=SUB)
+        self.assertEqual([t["question_id"] for t in p["tasks"]],[rows[2]["id"]])
+        self.assertLessEqual(p["minutes"],10)
+        with self.c:
+            self.c.execute("UPDATE study_exams SET deadline=?",((date.today()-timedelta(days=1)).isoformat(),))
+        self.assertIsNone(get_plan(self.c,self.kg,subject=SUB,refresh=True)["exam"])
+
+    def test_draft_history_and_same_day_repeat(self):
+        a,b,_ = self.install()
+        body=dict(paper=PAPER,subject=SUB,seconds=60,answers={a["id"]:"我的过程",b["id"]:""})
+        with self.c:
+            courses.record_paper(self.c,self.kg,SUB,body,False)
+        course=courses.course(self.c,self.kg,SUB)
+        self.assertEqual(course["drafts"][0]["answers"],body["answers"])
+        self.assertEqual(course["counts"],{"new":3})
+        body["marks"]={a["id"]:[20,30], b["id"]:[51]}
+        with self.assertRaises(ValueError), self.c:
+            courses.record_paper(self.c,self.kg,SUB,body,True)
+        self.assertEqual(self.c.execute("SELECT COUNT(*) FROM reviews").fetchone()[0],0)
+        body["marks"][b["id"]]=[12]
+        with self.c:
+            res=courses.record_paper(self.c,self.kg,SUB,body,True)
+            self.assertEqual((res["score"],res["total"],res["updated"]), (62,100,2))
+            self.assertEqual(courses.record_paper(self.c,self.kg,SUB,body,True)["updated"],0)
+        course=courses.course(self.c,self.kg,SUB)
+        self.assertEqual(course["drafts"],[])
+        self.assertEqual(course["counts"],{"new":1,"passed":1,"retry":1})
+        self.assertEqual(len(course["results"]),2)
+        rid=course["results"][0]["id"]
+        result=study_api.dispatch(self.c,self.kg,"GET","/api/study/result",dict(subject=SUB,id=rid))
+        self.assertEqual(result["responses"][a["id"]]["marks"],[20,30])
+        with self.assertRaises(ValueError):
+            study_api.dispatch(self.c,self.kg,"GET","/api/study/result",dict(subject="数学",id=rid))
+        self.assertEqual(self.c.execute("SELECT COUNT(*) FROM reviews").fetchone()[0],2)
+
+
+if __name__ == "__main__":
+    unittest.main()

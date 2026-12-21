@@ -43,7 +43,7 @@ const Study = (() => {
     const stamp = ++generation;
     if (!App.state) await loadState();
     const { subjects, exams, study_counts: counts } = App.state;
-    const first = exams?.[0]?.subject || counts?.[0]?.subject || App.reviewSubject || subjects[0];
+    const first = exams?.[0]?.subject || App.state.courses?.[0]?.subject || counts?.[0]?.subject || App.reviewSubject || subjects[0];
     const subject = subjects.includes(state.subject) ? state.subject : first;
     const data = await get(subject);
     if (App.page !== 'study' || stamp !== generation) return;
@@ -423,7 +423,7 @@ const Study = (() => {
   async function exam(subject, info) {
     const data=info||await get(subject);
     const goal=data.goal;
-    const chapters=[...new Set(data.topics.map(n=>n.chapter))];
+    const chapters=[...new Set([...(data.papers||[]),...data.topics.map(n=>n.chapter)])];
     openModal(`${modalHead('考试计划',subject+' · 本科目每天的时间预算')}
       <form class="modal-body form st-edit">
         <div class="st-split">
@@ -432,10 +432,10 @@ const Study = (() => {
           <div class="field"><label for="stMinutes">每天可用时间（分钟）</label>
             <input id="stMinutes" type="number" min="10" max="480" required value="${goal?.minutes||30}"></div>
         </div>
-        <fieldset class="st-chapters"><legend>考试范围</legend>
+        <fieldset class="st-chapters"><legend>考试范围（章节或试卷）</legend>
           ${chapters.map(c=>`<label><input type="checkbox" value="${esc(c)}" ${!goal?.chapters.length||goal.chapters.includes(c)?'checked':''}>${esc(c)}</label>`).join('')}
         </fieldset>
-        <p>考前按所选章节安排个人错题，已完成的题目保留并计入当天用时。考试结束后恢复日常计划。</p>
+        <p>考前按所选章节安排个人题目，已完成的题目保留并计入当天用时。考试结束后恢复日常计划。</p>
         <div class="st-tools"><button type="submit" class="btn primary">保存并查看计划</button>
           ${goal ? btn('cancel','恢复日常计划') : ''}</div>
       </form>`);
@@ -467,16 +467,16 @@ const Study = (() => {
     return `<div class="st-exam">
       <div><h3>${g ? (g.days?'距考试 '+g.days+' 天':'今天考试') : '考前复习'}</h3>
       <p>${g ? esc(g.deadline)+' · 每天 '+g.minutes+' 分钟 · '+esc(g.chapters.join('、')||'全部章节') :
-        '按考试范围和每天可用时间安排个人错题。'}</p>
-      ${g?`<p>今天还需 ${left} 分钟${g.unscheduled ? '，其余错题约需 '+g.unscheduled+' 分钟' : ''}。${g.shortage?'预计还差 '+g.shortage+' 分钟，可调整时间或范围。':''}
+        '按考试范围和每天可用时间安排个人题目。'}</p>
+      ${g?`<p>今天还需 ${left} 分钟${g.unscheduled ? '，其余题目约需 '+g.unscheduled+' 分钟' : ''}。${g.shortage?'预计还差 '+g.shortage+' 分钟，可调整时间或范围。':''}
         ${g.missing?'另有 '+g.missing+' 道题缺少答案。':''}</p>`:''}</div>
-      <div class="st-tools">${btn('exam',g?'调整计划':'设置考试计划')}${btn('groups','查看个人错题')}</div>
+      <div class="st-tools">${btn('exam',g?'调整计划':'设置考试计划')}${btn('groups','课程练习')}</div>
     </div>`;
   }
 
   function bindReview(view, subject){
     $('.st-exam [data-study="exam"]',view).onclick=()=>exam(subject).catch(e=>toast(e.message,'err'));
-    $('.st-exam [data-study="groups"]',view).onclick=()=>go(subject,'groups');
+    $('.st-exam [data-study="groups"]',view).onclick=()=>Courses.navigate(subject);
   }
 
   function summary(s) {
@@ -489,12 +489,13 @@ const Study = (() => {
 
   function bindHome(view,s) {
     $$('[data-study="home"]',view).forEach(b=>b.onclick=()=>go(b.dataset.value,'groups'));
-    $('[data-study="openDocs"]',view).onclick=()=>go(state.subject,'files');
+    const docs=$('[data-study="openDocs"]',view);
+    if(docs)docs.onclick=()=>go(state.subject,'files');
     $$('[data-today]',view).forEach(b=>b.onclick=async()=>{
       const t=s.due_preview[Number(b.dataset.today)];
       App.reviewSubject=t.subject;
       openTask(t);
     });
   }
-  return { render, go, edit, attachQuestion, examHeader, bindReview, summary, bindHome };
+  return { render, go, edit, attachQuestion, exam, examHeader, bindReview, summary, bindHome };
 })();

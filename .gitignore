@@ -27,3 +27,4 @@ data/synthetic/
 data/synthetic_results.json
 data/trace_calibration.json
 dist/
+*.course.json

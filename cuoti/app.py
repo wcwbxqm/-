@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 from . import access, ai_api
 from . import bench as bench_mod
 from .core import diagnostics, family_llm, importer, llm, ocr, personal, quality, report, rubric_llm, webkb
-from .core import study, study_api
+from .core import study, study_api, courses
 from .core.config import DATA_DIR, DEMO_DIR, WEB_DIR
 from .core.counterexamples import Invalid, from_question
 from .core.db import (
@@ -113,7 +113,7 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
     par = personal.parameters(conn)
     gate = par["gate"]
     observed = study.assessed(conn)
-    known = [m for k, m in m_map.items() if k in observed]
+    known = [m for k, m in m_map.items() if k in observed and kg.has(k)]
     weak = [m for m in known if float(m["p_mastery"]) < gate]
     week = conn.execute(
         "SELECT COUNT(*) AS n, SUM(correct) AS ok FROM reviews WHERE user_id=? "
@@ -122,7 +122,9 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
     ).fetchone()
     plans = _plans_by_subject(conn, kg)
     exams = {s: p for s, p in plans.items() if p.get("exam")}
-    plan = _merge_plans(exams or plans)
+    course_counts = courses.counts(conn)
+    personal_plans = {r["subject"]: plans[r["subject"]] for r in course_counts if r["subject"] in plans}
+    plan = _merge_plans(exams or personal_plans or plans)
     recent = [dict(r) for r in conn.execute(
         "SELECT id,subject,stem,kp_primary,created_at FROM questions WHERE source='user' "
         "ORDER BY created_at DESC,rowid DESC LIMIT 5")]
@@ -189,6 +191,7 @@ def build_state(conn, kg: KnowledgeGraph, index: HybridIndex) -> dict:
         },
         "due_preview": [task for task in plan["tasks"] if not task["done"]][:4],
         "exams": [p["exam"] for p in exams.values()],
+        "courses": course_counts,
         "study_counts": [dict(r) for r in conn.execute(
             "SELECT q.subject,count(DISTINCT q.id) AS total FROM questions q "
             "LEFT JOIN study_notes n ON n.qid=q.id WHERE n.qid IS NOT NULL "
@@ -317,7 +320,7 @@ def build_graph(conn, kg: KnowledgeGraph) -> dict:
                 "name": node["name"],
                 "subject": node["subject"],
                 "stage": node["stage"],
-                "chapter": node["chapter"],
+                "chapter": study.chapter(node),
                 "mastery": round(p, 3),
                 "stability": round(float(m.get("stability", 1.0)), 1),
                 "assessed": nid in observed,
@@ -483,7 +486,8 @@ class Handler(BaseHTTPRequestHandler):
                 return access.logout(self)
             body = {}
             if post:
-                large = path in {"/api/capture", "/api/import", "/api/study/materials", "/api/study/ocr"}
+                large = path in {"/api/capture", "/api/import", "/api/study/materials", "/api/study/ocr",
+                                 "/api/study/import-course", "/api/study/draft", "/api/study/submit"}
                 body = access.read_body(self, 28 * 1024**2 if large else 64000)
                 if large and not (0 < len(body.get("subject", "").strip()) <= 40):
                     return self.json({"error": "请先选择科目"}, 400)
@@ -514,6 +518,8 @@ class Handler(BaseHTTPRequestHandler):
             kg, _ = get_ctx(conn)
             with conn:
                 result = study_api.dispatch(conn, kg, self.command, path, params)
+            if path == "/api/study/import-course" and result["added"]:
+                invalidate()
             return self.json(result)
         except ValueError as exc:
             return self.json({"error": str(exc)[:140] or "请检查输入"}, 400)
@@ -929,7 +935,7 @@ class Handler(BaseHTTPRequestHandler):
                 qid = path.split("/")[3]
                 q = get_question(conn, qid)
                 answer = body.get("answer", "").strip()
-                if not q or not 0 < len(answer) <= 1800 or quality.check_answer(q["stem"], answer) == "冲突":
+                if not q or not 0 < len(answer) <= (8000 if q.get("paper_item") else 1800) or quality.check_answer(q["stem"], answer) == "冲突":
                     return self.json({"error": "答案无效或与验算结果冲突"}, 400)
                 conn.execute("UPDATE questions SET answer=? WHERE id=?", (answer, qid))
                 conn.execute("DELETE FROM plans")
