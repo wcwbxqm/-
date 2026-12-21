@@ -148,7 +148,7 @@ def interval_for(stability: float, target: float = REVIEW_TARGET) -> float:
 
 
 # ---------------------------------------------------------------- 初始化
-def init_db(db_path: Path | str | None = None, reset: bool = False) -> None:
+def init_db(db_path: Path | str | None = None, reset: bool = False, *, with_demo: bool = False) -> None:
     path = Path(db_path or db_file())
     path.parent.mkdir(parents=True, exist_ok=True)
     if reset and path.exists():
@@ -193,7 +193,13 @@ def init_db(db_path: Path | str | None = None, reset: bool = False) -> None:
         conn.execute("INSERT INTO settings VALUES('index_v2','1')")
         conn.execute("DELETE FROM plans")
         conn.commit()
-    conn.close()
+    try:
+        if with_demo:
+            from .courses import install_demo
+            with conn:
+                install_demo(conn)
+    finally:
+        conn.close()
 
 
 def _retire_high_school_samples(conn):

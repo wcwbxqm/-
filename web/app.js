@@ -2191,7 +2191,7 @@ window.addEventListener('hashchange', route);
     if($('#signIn'))return;
     toast(e.message, 'err');
   }
-  if (!location.hash) location.hash = App.state?.courses?.length ? '#/dashboard' : '#/courses';
+  if (!location.hash) history.replaceState(null, '', '#/courses');
   await route();
 })();
 

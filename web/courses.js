@@ -60,7 +60,7 @@ const Courses = (() => {
     const list=App.state.courses||[];
     const subjects=list.map(c=>c.subject);
     if(!subjects.includes(ui.subject)) {
-      const focus=App.state.exams?.find(g=>subjects.includes(g.subject))?.subject;
+      const focus=subjects.includes('分布式计算')?'分布式计算':App.state.exams?.find(g=>subjects.includes(g.subject))?.subject;
       Object.assign(ui,{subject:focus||subjects[0]||'', paper:'', status:'',search:''});
     }
     const subject=ui.subject;

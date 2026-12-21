@@ -1,4 +1,4 @@
-"""生成的测试题不依赖任何个人课程文件。"""
+"""课程录入、内置作业与自测。"""
 from datetime import date, timedelta
 from pathlib import Path
 import json
@@ -38,6 +38,55 @@ class CourseTest(unittest.TestCase):
         self.assertEqual(result["added"], 3)
         self.kg = KnowledgeGraph.load(self.c)
         return courses.course(self.c, self.kg, SUB)["items"]
+
+    def test_demo_is_in_personal_bank_without_grades(self):
+        fresh = self.path.with_name("fresh.db")
+        db.init_db(fresh, with_demo=True)
+        c = db.get_conn(fresh)
+        self.addCleanup(c.close)
+        rows = c.execute("""SELECT q.*,i.paper,i.number,i.detail FROM questions q
+                          JOIN paper_items i ON i.qid=q.id ORDER BY i.paper,i.number""").fetchall()
+        self.assertEqual(len(rows), 11)
+        self.assertTrue(all(q["source"] == "user" and q["question_type"] == "普通题"
+                            and q["subject"] == "分布式计算" and q["answer"] and q["analysis"]
+                            for q in rows))
+        self.assertEqual([q["number"] for q in rows], [1,2,3,4,5,6,1,2,3,4,5])
+        points = [json.loads(q["detail"])["points"] for q in rows]
+        self.assertEqual(sum(map(len, points)), 20)
+        self.assertEqual([sum(map(sum, group)) for group in (points[:6], points[6:])], [100,100])
+        self.assertTrue(json.loads(rows[1]["detail"])["diagram"])
+        self.assertTrue(all(json.loads(q["detail"])["context"] for q in rows[-3:]))
+        self.assertEqual(courses.course(c, KnowledgeGraph.load(c), "分布式计算")["counts"], {"new":11})
+        self.assertEqual(c.execute("SELECT count(*) FROM reviews").fetchone()[0], 0)
+
+    def test_demo_upgrade_preserves_existing_work(self):
+        data = json.loads(courses.DEMO_FILE.read_text(encoding="utf-8"))
+        sub = data["subject"]
+        with self.c:
+            courses.import_course(self.c, data)
+            self.c.execute("UPDATE questions SET answer='我的订正' WHERE id='Q171'")
+            self.c.execute("DELETE FROM paper_items WHERE qid='Q172'")
+            self.c.execute("UPDATE questions SET answer='' WHERE id='Q172'")
+            self.c.execute("INSERT INTO reviews(user_id,question_id,grade) VALUES(?, 'Q171', 3)", (db.USER_ID,))
+        for _ in range(2):
+            db.init_db(self.path, with_demo=True)
+        self.assertEqual(db.get_question(self.c,"Q171")["answer"], "我的订正")
+        self.assertEqual(db.get_question(self.c,"Q172")["answer"], data["questions"][1]["answer"])
+        self.assertEqual(courses.counts(self.c)[0]["total"], 11)
+        self.assertEqual(courses.course(self.c, KnowledgeGraph.load(self.c), sub)["counts"], {"passed":1,"new":10})
+        self.assertEqual(self.c.execute("SELECT count(*) FROM paper_items").fetchone()[0], 11)
+
+    def test_demo_preserves_other_paper_with_same_name(self):
+        data = json.loads(courses.DEMO_FILE.read_text(encoding="utf-8"))
+        item = data["questions"][0]
+        item["stem"] = "已有的另一道题"
+        data["questions"] = [item]
+        with self.c:
+            courses.import_course(self.c, data)
+        db.init_db(self.path, with_demo=True)
+        self.assertEqual(db.get_question(self.c,"Q171")["stem"], "已有的另一道题")
+        sizes = self.c.execute("SELECT count(*) FROM paper_items GROUP BY paper ORDER BY count(*)")
+        self.assertEqual([r[0] for r in sizes], [1,5,6])
 
     def test_sample_retirement_and_migration(self):
         self.assertEqual(self.c.execute("SELECT count(*) FROM questions").fetchone()[0], 150)
