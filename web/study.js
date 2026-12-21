@@ -164,29 +164,42 @@ const Study = (() => {
   }
 
 
-  function sourceHTML(pages) {
-    return pages.map((p,i) => `<details class="st-source" data-source="${i}">
+  function sourceHTML(pages, openFirst = false) {
+    return pages.map((p,i) => `<details class="st-source" data-source="${i}"${openFirst && i === 0 ? ' open' : ''}>
       <summary><b>${esc(p.name)} · 第 ${p.seq} ${esc(p.unit)}</b><span>${esc(p.snippet)}</span></summary>
       <div class="st-page-text"></div>
     </details>`).join('');
   }
 
   function bindSources(host, subject, pages) {
-    $$('details[data-source]',host).forEach(d=>d.ontoggle=async()=>{
-      const box = $('.st-page-text',d);
-      if (!d.open || box.textContent) return;
-      const page = pages[Number(d.dataset.source)];
-      box.textContent = '正在读取原文…';
-      try {
-        const data = await get(subject,'/pages',{doc:page.doc_id,seq:page.seq});
-        box.textContent = data.pages[0]?.content || '资料已删除';
-      } catch (err) { box.textContent = err.message; }
+    $$('details[data-source]',host).forEach(d=>{
+      const load = async()=>{
+        const box = $('.st-page-text',d);
+        if (!d.open || box.textContent) return;
+        const page = pages[Number(d.dataset.source)];
+        box.textContent = '正在读取原文…';
+        try {
+          const data = await get(subject,'/pages',{doc:page.doc_id,seq:page.seq});
+          box.textContent = data.pages[0]?.content || '资料已删除';
+        } catch (err) { box.textContent = err.message; }
+      };
+      d.ontoggle = load;
+      if (d.open) load();
     });
   }
 
   async function materials(host, subject, focus) {
     const { documents } = await get(subject,'/materials');
     const hasModel = Boolean(App.state?.llm?.enabled);
+    const topicButton=(t,d,i)=>`<button class="st-topic" type="button" data-doc="${i}" data-topic="${esc(t.name)}" title="${esc([t.description || '', t.verified===false ? '待确认：' + (t.pending_reason || '缺少原文依据') : (t.confidence != null ? '置信度 ' + Math.round(t.confidence * 100) + '%' : ''), t.evidence ? '原文依据：' + t.evidence : ''].filter(Boolean).join(' · '))}">
+      <span>${esc(t.name)}${t.verified===false?' · 待确认':''}</span><small>${t.verified===false ? esc(t.pending_reason || '缺少原文依据') : (t.pages?.length ? '第 '+t.pages.join('、')+' '+esc(d.unit) : '文字位置待核对')} · ${esc(t.engine || '知识点')}${t.verified!==false && t.confidence != null ? ' · '+Math.round(t.confidence*100)+'%' : ''}</small>
+    </button>`;
+    const topicLists=(d,i)=>{
+      const verified=(d.topics||[]).filter(t=>t.verified!==false);
+      const pending=(d.topics||[]).filter(t=>t.verified===false);
+      return `${verified.length ? `<div class="st-topic-list">${verified.map(t=>topicButton(t,d,i)).join('')}</div>` : ''}
+        ${pending.length ? `<div class="st-topic-list st-pending"><div class="tiny muted">待确认（${pending.length}）：无原文依据或页码无法核对</div>${pending.map(t=>topicButton(t,d,i)).join('')}</div>` : ''}`;
+    };
     host.innerHTML = `<div class="st-toolbar">
       <h3>${esc(subject)} · ${documents.length} 份资料</h3>
       <div class="st-tools">
@@ -209,27 +222,29 @@ const Study = (() => {
           <div class="st-doc-head">
             <button class="st-jump" type="button" data-doc="${i}">${esc(d.name)}<span>已提取 ${d.indexed} / ${d.total} ${esc(d.unit)}</span></button>
             <div class="st-tools">
-              <button class="btn ghost sm" type="button" data-analyze="${i}">${d.topics?.length?'重新提取':'提取知识点'}</button>
+              <button class="btn ghost sm" type="button" data-analyze="${i}">${d.topics?.some(t=>t.verified!==false) || d.analysis?.partial ? (d.analysis?.partial?'继续提取':'重新提取') : '提取知识点'}</button>
               <button class="btn ghost sm" type="button" data-remove="${i}">移除</button>
             </div>
           </div>
-          ${(d.topics || []).length ? `<div class="st-topic-list">${d.topics.map(t=>`<button class="st-topic" type="button" data-topic="${esc(t.name)}" title="${esc([t.description || '', t.confidence != null ? '置信度 ' + Math.round(t.confidence * 100) + '%' : '', t.evidence ? '原文依据：' + t.evidence : ''].filter(Boolean).join(' · '))}">
-            <span>${esc(t.name)}</span><small>${t.pages?.length ? '第 '+t.pages.join('、')+' '+esc(d.unit) : '文字位置待核对'} · ${esc(t.engine || '知识点')}${t.confidence != null ? ' · '+Math.round(t.confidence*100)+'%' : ''}</small>
-          </button>`).join('')}</div>` : ''}
+          ${d.analysis ? `<div class="tiny muted">已分析 ${d.analysis.covered_count} / ${d.analysis.total_pages} ${esc(d.unit)}${d.analysis.partial?'（未完成，可继续）':'（全部）'}</div>` : ''}
+          ${topicLists(d,i)}
         </div>`).join('')}
       </section></div>`;
     const input = $('#stSearch input',host);
     const hits = $('#stHits',host);
     let serial=0;
-    async function query(args) {
+    async function query(args, searchTerm = '') {
       const ticket=++serial;
       hits.innerHTML = loading('检索中…');
       try {
         const {pages,count} = await get(subject,'/pages',args);
         if (ticket!==serial) return;
-        hits.innerHTML = pages.length ? `<p>${count>pages.length?'共 '+count+' 处，显示前 '+pages.length+' 处':'共 '+pages.length+' 处'}</p>` + sourceHTML(pages)
+        hits.innerHTML = pages.length ? `<p>${count>pages.length?'共 '+count+' 处，显示前 '+pages.length+' 处':'共 '+pages.length+' 处'}</p>` + sourceHTML(pages, !!args.seq)
+          + (searchTerm ? `<p class="tiny muted">当前显示已核对原文，<button type="button" class="btn ghost sm" id="stSearchAll">在全科中搜索“${esc(searchTerm)}”</button></p>` : '')
           : empty(documents.length ? '未找到相关原文，请尝试其他关键词' : '请导入这门课的课件或笔记');
         bindSources(hits, subject, pages);
+        const all=$('#stSearchAll',hits);
+        if(all) all.onclick=()=>{ input.value=searchTerm; query({q:searchTerm}); };
       } catch (err) { if (ticket===serial) hits.textContent=err.message; }
     }
     $('#stSearch',host).onsubmit=e=>{
@@ -242,8 +257,15 @@ const Study = (() => {
       query({doc:documents[b.dataset.doc].id});
     });
     $$('[data-topic]',host).forEach(b=>b.onclick=()=>{
-      input.value=b.dataset.topic;
-      query({q:b.dataset.topic});
+      const name=b.dataset.topic;
+      input.value=name;
+      const source=documents[b.dataset.doc];
+      const topic=source?.topics?.find(t=>t.name===name);
+      if(topic?.pages?.length){
+        query({doc:source.id,seq:topic.pages[0]}, name);
+      }else{
+        query({q:name}, name);
+      }
     });
     $$('[data-analyze]',host).forEach(b=>b.onclick=async()=>{
       const d=documents[b.dataset.analyze];
@@ -253,7 +275,9 @@ const Study = (() => {
         App.graph = null;
         App.state = null;
         await loadState();
-        toast(`已提取 ${result.points.length} 个知识点（${result.engine}）`);
+        toast(result.partial
+          ? `已提取 ${result.points.length} 个知识点（${result.engine}），已覆盖 ${result.covered_pages?.length || 0}/${result.total_pages} ${d.unit}，可继续提取`
+          : `已提取 ${result.points.length} 个知识点（${result.engine}）`);
         if(host.isConnected) await materials(host,subject,focus);
         else toast('资料已刷新','ok');
       } catch(err){
@@ -343,6 +367,16 @@ const Study = (() => {
   function examHeader(plan) {
     const g=plan.exam;
     const left=Math.max(0,plan.minutes-plan.done_minutes);
+    const c=plan.coverage;
+    const coverage=c?`<details class="st-coverage" open>
+      <summary>本次考试覆盖清单 · 尚未练习 ${c.unpracticed_count} 道 / ${c.unpracticed_points} 分${c.needs_count?` · 需巩固 ${c.needs_count} 道 / ${c.needs_points} 分`:''}</summary>
+      ${c.papers.filter(p=>p.unpracticed.length||p.needs.length).map(p=>`<details class="st-coverage-paper" open>
+        <summary>${esc(p.paper)} · 未练 ${p.unpracticed.length} 道 / ${p.unpracticed_points} 分 · 需巩固 ${p.needs.length} 道 / ${p.needs_points} 分</summary>
+        ${[...p.unpracticed,...p.needs].map(q=>`<button type="button" class="coverage-q" data-coverage-qid="${esc(q.qid)}">
+          <span><b>${q.number}. ${esc(q.title || q.stem.slice(0,50))}</b><small>${q.status==='unpracticed'?'尚未练习':'需巩固'}${q.missing?' · 缺答案':''}</small></span>
+          <span>${q.points} 分</span></button>`).join('')}
+      </details>`).join('')||'<p class="tiny muted">当前考试范围内没有待练或需巩固的课程题。</p>'}
+    </details>`:'';
     return `<div class="st-exam">
       <div><h3>${g ? (g.days?'距考试 '+g.days+' 天':'今天考试') : '考前复习'}</h3>
       <p>${g ? esc(g.deadline)+' · 每天 '+g.minutes+' 分钟 · '+esc(g.chapters.join('、')||'全部章节') :
@@ -350,12 +384,35 @@ const Study = (() => {
       ${g?`<p>今天还需 ${left} 分钟${g.unscheduled ? '，其余题目约需 '+g.unscheduled+' 分钟' : ''}。${g.shortage?'预计还差 '+g.shortage+' 分钟，可调整时间或范围。':''}
         ${g.missing?'另有 '+g.missing+' 道题缺少答案。':''}</p>`:''}</div>
       <div class="st-tools">${btn('exam',g?'调整计划':'设置考试计划')}${btn('groups','课程练习')}</div>
+      ${coverage}
     </div>`;
+  }
+
+  async function openCoverageQuestion(subject, qid) {
+    const q=await api('/api/questions/'+encodeURIComponent(qid));
+    const d=q.paper_item || {};
+    openModal(`${modalHead('课件出处 · '+q.id, `${q.subject} · ${d.paper || '课程题目'}`)}
+      <div class="modal-body">
+        <p class="tiny muted">出处：${esc(d.source || '题库未记录课件文件名')}${d.page ? ` · 第 ${d.page} 页` : ''}</p>
+        <div class="task-stem">${Courses.prompt(q)}</div>
+        <div class="divider"></div>
+        <button class="btn primary" type="button" id="coveragePractice">回到原题作答</button>
+      </div>`);
+    $('#coveragePractice').onclick=async()=>{
+      try {
+        const params=new URLSearchParams({subject, qid:q.id, kp:q.kp_primary});
+        const task=await api('/api/study/task?'+params);
+        closeModal();
+        openTask(task);
+      } catch(e){toast(e.message,'err');}
+    };
   }
 
   function bindReview(view, subject){
     $('.st-exam [data-study="exam"]',view).onclick=()=>exam(subject).catch(e=>toast(e.message,'err'));
     $('.st-exam [data-study="groups"]',view).onclick=()=>Courses.navigate(subject);
+    $$('[data-coverage-qid]',view).forEach(b=>b.onclick=()=>openCoverageQuestion(subject,b.dataset.coverageQid)
+      .catch(e=>toast(e.message,'err')));
   }
 
   function bindHome(view,s) {

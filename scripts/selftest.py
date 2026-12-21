@@ -108,8 +108,8 @@ def main():
     )
     check("state.llm 字段完整", "mode" in st["llm"] and "model" in st["llm"])
     check(
-        "分布式计算初始未评分，保留图形学练习示例",
-        not st["recent_traces"] and {q["subject"]: q["practiced"] for q in st["courses"]} == {"分布式计算": 0, "计算机图形学": 11},
+        "两门课程初始均未评分，不自动伪造练习记录",
+        not st["recent_traces"] and {q["subject"]: q["practiced"] for q in st["courses"]} == {"分布式计算": 0, "计算机图形学": 0},
     )
 
     code, kg = get_json("/api/kg")

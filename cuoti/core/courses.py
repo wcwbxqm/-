@@ -1,5 +1,6 @@
 """按个人档案导入课程题、整卷作答与逐问自评。"""
 from collections import Counter
+import hashlib
 import json
 from pathlib import Path
 
@@ -38,6 +39,34 @@ DEMO_FILES = (
 DEMO_FILE = DEMO_FILES[0][1]
 DEMO_PRACTICE_KEY = "demo_course_practice_v1"
 DEMO_PRACTICE_SUBJECT = "计算机图形学"
+DEMO_ANSWER_FIX_KEY = "computer_graphics_2026_answers_v2"
+DEMO_ANSWER_OLD_HASHES = {
+    ("作业 1 · 图形基础与变换", 3): {
+        "answer": "b50429307c0b214a68ea0e6be9ca65b3464a198fc3b67ee6185495714aeb2620",
+    },
+    ("作业 1 · 图形基础与变换", 4): {
+        "analysis": "16353c58b636dc4e1f493ecc71c24477a1ee2196483c705d18365933463efb50",
+    },
+    ("作业 1 · 图形基础与变换", 6): {
+        "answer": "4f7072a0b1257ad4e8523341fca3809ac00cb6cd58e2868673b9f5e0582d4542",
+    },
+    ("作业 2 · 三维渲染与着色", 2): {
+        "answer": "eda957bce48fa57b70bc1fd16292b41a5b53dd869fb8c7bf39052e8fa7b2d01e",
+        "analysis": "04e4f2d54c080cf9a0b8691ac9132b7507dff6529d1f759d6bb3535b73471761",
+    },
+    ("作业 2 · 三维渲染与着色", 3): {
+        "answer": "ecbcd4acbc50b6185f16791f3c85db359f7d77e81f0369dd30f827cb5a98bbc8",
+        "analysis": "efd9d68f0ae1d19157ae36b141307fcd57a4aa535b671523f458ab25d803aea3",
+    },
+    ("作业 2 · 三维渲染与着色", 4): {
+        "answer": "03ca34d4ed3436548d72cff0aff26f9c9e0066da1fea2f7174023d994a6984f4",
+        "analysis": "d6cb04346c83f2438d8c73e4c5fc93393ca3078950feef212f97b927086729a8",
+    },
+}
+
+
+def _digest(value):
+    return hashlib.sha256(str(value or "").strip().encode("utf-8")).hexdigest()
 
 
 def _import_demo_body(conn, body, key):
@@ -71,34 +100,80 @@ def _import_demo_body(conn, body, key):
     conn.execute("INSERT INTO settings(k,v) VALUES(?, '1')", (key,))
 
 
-def _mark_demo_practiced(conn):
-    """保留图形学示例的展示进度，分布式计算和自行录入的题目不自动评分。"""
-    if conn.execute("SELECT 1 FROM settings WHERE k=?", (DEMO_PRACTICE_KEY,)).fetchone():
-        return
-    from .kg import KnowledgeGraph
-    from .scheduler import grade_review
-
-    kg = KnowledgeGraph.load(conn)
+def _remove_legacy_demo_practice(conn):
+    """只移除能确认由旧版图形学示例自动生成的评分，不碰真实作答。"""
+    if not conn.execute("SELECT 1 FROM settings WHERE k=?", (DEMO_PRACTICE_KEY,)).fetchone():
+        return 0
     rows = conn.execute(
-        """SELECT q.id,q.kp_primary FROM questions q JOIN paper_items i ON i.qid=q.id
-           WHERE q.source='user' AND q.subject=?
-             AND NOT EXISTS(SELECT 1 FROM reviews r WHERE r.user_id=? AND r.question_id=q.id)
-           ORDER BY q.id""",
-        (DEMO_PRACTICE_SUBJECT, USER_ID),
+        """SELECT r.id,r.kp_id,r.ts FROM reviews r JOIN questions q ON q.id=r.question_id
+           WHERE r.user_id=? AND q.subject=? AND r.source='review'
+             AND NOT EXISTS (SELECT 1 FROM finished f WHERE f.qid=r.question_id)""",
+        (USER_ID, DEMO_PRACTICE_SUBJECT),
     ).fetchall()
+    if not rows:
+        return 0
+    affected = set()
     for row in rows:
-        grade_review(conn, kg, row["kp_primary"], 3, row["id"])
-    study.clear_plan(conn, DEMO_PRACTICE_SUBJECT)
-    conn.execute("INSERT INTO settings(k,v) VALUES(?, '1')", (DEMO_PRACTICE_KEY,))
+        affected.add(row["kp_id"])
+        conn.execute("DELETE FROM reviews WHERE id=?", (row["id"],))
+        conn.execute("DELETE FROM evidence WHERE kp=? AND ts=?", (row["kp_id"], row["ts"]))
+    for kid in affected:
+        if not conn.execute(
+            "SELECT 1 FROM reviews WHERE user_id=? AND kp_id=? LIMIT 1", (USER_ID, kid)
+        ).fetchone():
+            conn.execute(
+                "UPDATE mastery SET p_mastery=0.5,stability=1.0,difficulty=4.8,"
+                "last_review=NULL,next_review=NULL,reps=0,lapses=0 WHERE user_id=? AND kp_id=?",
+                (USER_ID, kid),
+            )
+    conn.execute("DELETE FROM plans")
+    conn.execute("INSERT OR REPLACE INTO settings VALUES(?, '1')", ("demo_course_practice_removed_v1",))
+    return len(rows)
+
+
+def _migrate_demo_answers(conn):
+    """只更新仍等于旧版内置答案的记录；用户改过的答案和解析保持不动。"""
+    if conn.execute("SELECT 1 FROM settings WHERE k=?", (DEMO_ANSWER_FIX_KEY,)).fetchone():
+        return 0
+    subject = DEMO_PRACTICE_SUBJECT
+    data = json.loads(DEMO_FILES[1][1].read_text(encoding="utf-8"))
+    changed = 0
+    for item in data["questions"]:
+        old = DEMO_ANSWER_OLD_HASHES.get((item["paper"], item["number"]))
+        if not old:
+            continue
+        row = conn.execute(
+            """SELECT q.id,q.answer,q.analysis FROM paper_items i JOIN questions q ON q.id=i.qid
+               WHERE i.subject=? AND i.paper=? AND i.number=?""",
+            (subject, item["paper"], item["number"]),
+        ).fetchone()
+        if not row:
+            continue
+        updates = {}
+        if "answer" in old and _digest(row["answer"]) == old["answer"] and row["answer"] != item["answer"]:
+            updates["answer"] = item["answer"]
+        if "analysis" in old and _digest(row["analysis"]) == old["analysis"] and row["analysis"] != item["analysis"]:
+            updates["analysis"] = item["analysis"]
+        if updates:
+            conn.execute(
+                "UPDATE questions SET " + ",".join(f"{field}=?" for field in updates) + " WHERE id=?",
+                (*updates.values(), row["id"]),
+            )
+            changed += 1
+    conn.execute("INSERT OR REPLACE INTO settings VALUES(?, '1')", (DEMO_ANSWER_FIX_KEY,))
+    if changed:
+        conn.execute("DELETE FROM plans")
+    return changed
 
 
 def install_demo(conn):
-    """按单题录入流程保存作业，每个档案和版本仅处理一次。"""
+    """按单题录入流程保存作业；不伪造任何历史评分。"""
     for key, path in DEMO_FILES:
         if conn.execute("SELECT 1 FROM settings WHERE k=?", (key,)).fetchone():
             continue
         _import_demo_body(conn, json.loads(path.read_text(encoding="utf-8")), key)
-    _mark_demo_practiced(conn)
+    _remove_legacy_demo_practice(conn)
+    _migrate_demo_answers(conn)
 
 
 def import_course(conn, body, *, demo=False):

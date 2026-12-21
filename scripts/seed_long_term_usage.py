@@ -2,7 +2,7 @@
 
 只改写使用轨迹类数据（题目创建时间、复习、掌握度、计划、周报、课程自测等），
 不改题目内容、答案、课程资料和知识点定义。运行前会用 SQLite backup 备份当前数据库。
-用法：python scripts/seed_long_term_usage.py --apply
+用法：python scripts/seed_long_term_usage.py --apply（默认写入独立演示档案；真实档案用 --profile owner）
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import random
 import shutil
 import sqlite3
 import sys
+import tempfile
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
@@ -69,7 +70,92 @@ def set_initial_mastery(conn, kg, has_question: set[str]):
         )
 
 
-def simulate_reviews(conn, kg, kg_questions, start: date, today: date):
+def _flush_mastery(conn, state):
+    for kid, st in state.items():
+        conn.execute(
+            "UPDATE mastery SET p_mastery=?,stability=?,difficulty=?,last_review=?,next_review=?,"
+            "reps=?,lapses=? WHERE user_id=? AND kp_id=?",
+            (round(st["p"], 4), round(st["S"], 3), round(st["D"], 3),
+             f"{st['last'].isoformat()} 20:00:00" if st["last"] else None,
+             f"{st['next'].isoformat()} 20:00:00" if st["last"] else None,
+             st["reps"], st["lapses"], db.USER_ID, kid),
+        )
+
+
+def write_report_snapshot(conn, kg, day: date):
+    """在历史日期保存当时已经发生的复习和掌握度，而不是最终状态。"""
+    original_dt, original_now = report.datetime, report.now_str
+    frozen = datetime.combine(day, time(21, 0))
+    class FrozenDateTime(original_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen
+    try:
+        report.datetime = FrozenDateTime
+        report.now_str = lambda: frozen.strftime("%Y-%m-%d %H:%M:%S")
+        rep = report.weekly(conn, kg)
+        week = frozen.strftime("%G-W%V")
+        conn.execute(
+            "INSERT OR REPLACE INTO reports(user_id,week,payload,created_at) VALUES(?,?,?,?)",
+            (db.USER_ID, week, json.dumps(rep, ensure_ascii=False),
+             frozen.strftime("%Y-%m-%d %H:%M:%S")),
+        )
+    finally:
+        report.datetime, report.now_str = original_dt, original_now
+
+
+def generate_historical_reports(conn, kg, snapshots):
+    """按每个周末的数据库快照生成历史周报，避免所有周报读取模拟结束状态。"""
+    if not snapshots:
+        return
+    original_dt, original_now = report.datetime, report.now_str
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            for day, mastery in sorted(snapshots.items()):
+                copy_path = Path(tmp) / "snapshot.db"
+                copy = sqlite3.connect(copy_path)
+                conn.backup(copy)
+                copy.row_factory = sqlite3.Row
+                cutoff = datetime.combine(day, time(23, 59, 59)).strftime("%Y-%m-%d %H:%M:%S")
+                with copy:
+                    copy.execute("DELETE FROM reviews WHERE ts>?", (cutoff,))
+                    copy.execute("DELETE FROM evidence WHERE ts>?", (cutoff,))
+                    copy.execute("DELETE FROM paper_results WHERE created>?", (cutoff,))
+                    copy.execute("DELETE FROM finished WHERE day>?", (day.isoformat(),))
+                    copy.execute("DELETE FROM plans")
+                    copy.execute("DELETE FROM reports")
+                    copy.execute("DELETE FROM mastery")
+                    for row in mastery:
+                        copy.execute(
+                            "INSERT INTO mastery(user_id,kp_id,p_mastery,stability,difficulty,"
+                            "last_review,next_review,reps,lapses) VALUES(?,?,?,?,?,?,?,?,?)",
+                            (row["user_id"], row["kp_id"], row["p_mastery"], row["stability"],
+                             row["difficulty"], row["last_review"], row["next_review"],
+                             row["reps"], row["lapses"]),
+                        )
+                frozen = datetime.combine(day, time(21, 0))
+                class FrozenDateTime(original_dt):
+                    @classmethod
+                    def now(cls, tz=None):
+                        return frozen
+                report.datetime = FrozenDateTime
+                report.now_str = lambda _f=frozen: _f.strftime("%Y-%m-%d %H:%M:%S")
+                rep = report.weekly(copy, kg)
+                with conn:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO reports(user_id,week,payload,created_at) VALUES(?,?,?,?)",
+                        (db.USER_ID, frozen.strftime("%G-W%V"),
+                         json.dumps(rep, ensure_ascii=False),
+                         frozen.strftime("%Y-%m-%d %H:%M:%S")),
+                    )
+                copy.close()
+                if copy_path.exists():
+                    copy_path.unlink()
+    finally:
+        report.datetime, report.now_str = original_dt, original_now
+
+
+def simulate_reviews(conn, kg, kg_questions, start: date, today: date, report_dates=(), snapshots=None):
     state = {}
     for kid in kg.nodes:
         row = conn.execute(
@@ -85,7 +171,7 @@ def simulate_reviews(conn, kg, kg_questions, start: date, today: date):
             "last": None,
             "next": start,
         }
-    finished = set()
+    finished = {(r[0], r[1]) for r in conn.execute("SELECT day,qid FROM finished")}
     total = 0
     for offset in range((today - start).days + 1):
         day = start + timedelta(days=offset)
@@ -158,19 +244,18 @@ def simulate_reviews(conn, kg, kg_questions, start: date, today: date):
             st.update(p=p_after, S=s_after, D=d_after, last=day, next=next_day,
                       reps=st["reps"] + 1, lapses=st["lapses"] + (1 if grade == 1 else 0))
             total += 1
-    for kid, st in state.items():
-        conn.execute(
-            "UPDATE mastery SET p_mastery=?,stability=?,difficulty=?,last_review=?,next_review=?,"
-            "reps=?,lapses=? WHERE user_id=? AND kp_id=?",
-            (round(st["p"], 4), round(st["S"], 3), round(st["D"], 3),
-             f"{st['last'].isoformat()} 20:00:00" if st["last"] else None,
-             f"{st['next'].isoformat()} 20:00:00" if st["last"] else None,
-             st["reps"], st["lapses"], db.USER_ID, kid),
-        )
+        if day in report_dates:
+            _flush_mastery(conn, state)
+            if snapshots is not None:
+                snapshots[day] = [dict(row) for row in conn.execute(
+                    "SELECT * FROM mastery WHERE user_id=?", (db.USER_ID,)
+                )]
+            conn.commit()
+    _flush_mastery(conn, state)
     return total
 
 
-def simulate_course_results(conn, today: date):
+def simulate_course_results(conn, kg, today: date):
     papers = {}
     for row in conn.execute(
         "SELECT subject,paper,qid,detail FROM paper_items ORDER BY subject,paper,number"
@@ -209,6 +294,38 @@ def simulate_course_results(conn, today: date):
             (subject, paper, created, score, total, RNG.randint(1500, 4800),
              json.dumps(responses, ensure_ascii=False)),
         )
+        # 交卷记录必须同步形成题目作答记录，否则卷面有分数、单题仍显示“未练”。
+        for qid, points in items:
+            marks = responses[qid]["marks"]
+            fraction = sum(marks) / max(1, sum(points))
+            grade = 4 if fraction == 1 else 3 if fraction >= .8 else 2 if fraction >= .6 else 1
+            question = db.get_question(conn, qid)
+            if not question:
+                continue
+            if not conn.execute(
+                "SELECT 1 FROM reviews WHERE user_id=? AND question_id=? LIMIT 1",
+                (db.USER_ID, qid),
+            ).fetchone():
+                conn.execute(
+                    "INSERT INTO reviews(user_id,question_id,kp_id,ts,grade,correct,r_before,"
+                    "stability_after,interval_days,source) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (db.USER_ID, qid, question["kp_primary"], created, grade, int(grade >= 2),
+                     0.85, 1.0, 1.0, "review"),
+                )
+            if not conn.execute("SELECT 1 FROM finished WHERE day=? AND qid=?",
+                                (result_day.isoformat(), qid)).fetchone():
+                try:
+                    task = task_for_record(conn, kg, qid, question["kp_primary"], subject)
+                    task["kind"] = "整卷自测"
+                    task["done"] = True
+                except ValueError:
+                    task = {"question_id": qid, "kp_id": question["kp_primary"],
+                            "kind": "整卷自测", "minutes": 8, "done": True}
+                conn.execute(
+                    "INSERT OR IGNORE INTO finished VALUES(?,?,?,?)",
+                    (result_day.isoformat(), qid, subject,
+                     json.dumps(task, ensure_ascii=False)),
+                )
         results.append((subject, paper, score, total, result_day))
         if idx == 0:
             draft = {qid: "这是一次尚未提交的作答，保留在本地。" for qid, _ in items}
@@ -288,7 +405,12 @@ def apply(conn, kg, start: date, today: date):
         if kg.has(row["kp_primary"]) and kg.node(row["kp_primary"])["subject"] == row["subject"]:
             kg_questions.setdefault(row["kp_primary"], []).append(
                 {"id": row["id"], "subject": row["subject"], "created": created})
-    review_count = simulate_reviews(conn, kg, kg_questions, start, today)
+    days = max(1, (today - start).days + 1)
+    weeks = max(4, min(12, (days + 6) // 7))
+    report_dates = {today - timedelta(days=7 * i) for i in range(weeks)}
+    snapshots = {}
+    review_count = simulate_reviews(conn, kg, kg_questions, start, today,
+                                    report_dates, snapshots=snapshots)
     conn.commit()
     # 今日已完成任务需要完整 payload，计划重组时会读取题干和用时。
     for row in conn.execute(
@@ -300,13 +422,12 @@ def apply(conn, kg, start: date, today: date):
             conn.execute("UPDATE finished SET payload=? WHERE day=? AND qid=?",
                          (json.dumps(task, ensure_ascii=False), today.isoformat(), row["qid"]))
     conn.commit()
-    paper_results = simulate_course_results(conn, today)
+    paper_results = simulate_course_results(conn, kg, today)
     study_goals(conn, kg, today)
     conn.commit()
     simulate_plan(conn, kg)
     conn.commit()
-    days = max(1, (today - start).days + 1)
-    generate_reports(conn, kg, today, weeks=max(4, min(12, (days + 6) // 7)))
+    generate_historical_reports(conn, kg, snapshots)
     generate_traces(conn, kg)
     conn.execute("INSERT OR REPLACE INTO settings VALUES('usage_sim_v1',?)", (db.now_str(),))
     conn.commit()
@@ -315,16 +436,19 @@ def apply(conn, kg, start: date, today: date):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--apply", action="store_true", help="确认写入当前档案")
+    ap.add_argument("--apply", action="store_true", help="确认写入目标档案")
     ap.add_argument("--days", type=int, default=30)
+    ap.add_argument("--profile", default="demo", help="默认写入独立演示档案；真实档案用 owner")
     args = ap.parse_args()
     if not args.apply:
-        print("这是演示数据写入脚本。确认备份并修改当前档案后，请加 --apply。")
+        print("这是演示数据写入脚本。确认后请加 --apply；默认目标为独立演示档案 demo。")
         return
-    db_path = Path(db.DB_PATH)
+    access.profile.set(args.profile)
+    db_path = Path(db.db_file())
+    if not db_path.exists():
+        db.init_db(db_path, with_demo=True)
     backup = backup_database(db_path)
-    print("backup", backup)
-    access.profile.set("owner")
+    print("profile", args.profile, "backup", backup)
     conn = db.get_conn()
     try:
         conn.execute("PRAGMA foreign_keys=ON")

@@ -21,6 +21,7 @@ from .kg import KnowledgeGraph
 from .quality import check_answer
 from .question_gen import generate_question
 from .scheduler import due_items
+from .study import exam_coverage
 
 MAX_QUESTIONS = 8
 MAX_KPS = 6
@@ -344,6 +345,7 @@ def get_plan(
         "progress": round(done / total, 3) if total else 0.0,
         "tasks": tasks,
         "exam": payload.get("exam"),
+        "coverage": exam_coverage(conn, kg, subject) if payload.get("exam") else None,
         "course_items": course_items,
         "generated_at": payload.get("created_at", ""),
     }
@@ -367,7 +369,7 @@ def task_for_record(conn, kg, qid, kid, subject):
 
 
 def exam_plan(conn, kg, subject, target, user_id, today, daily_limit=0):
-    """按当前章节和剩余时间选本人原题，一题多问只占一个时间段。"""
+    """按当前章节和剩余时间从本科题库选原题，一题多问只占一个时间段。"""
     from .study import overview, records
     from .db import get_question
     import math

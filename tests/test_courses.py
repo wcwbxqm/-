@@ -60,13 +60,98 @@ class CourseTest(unittest.TestCase):
             self.assertEqual(sorted(papers.values()), [100, 100])
             self.assertEqual(sorted(detail["number"] for detail in (json.loads(q["detail"]) for q in group)),
                              [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6])
-        self.assertEqual(c.execute("SELECT count(*) FROM reviews").fetchone()[0], 11)
+        self.assertEqual(c.execute("SELECT count(*) FROM reviews").fetchone()[0], 0)
         kg = KnowledgeGraph.load(c)
         self.assertEqual(courses.course(c, kg, "分布式计算")["counts"], {"new": 11})
-        self.assertEqual(courses.course(c, kg, "计算机图形学")["counts"], {"passed": 11})
+        self.assertEqual(courses.course(c, kg, "计算机图形学")["counts"], {"new": 11})
         # 分布式计算示例保留执行图和跨页上下文。
         self.assertTrue(any(json.loads(q["detail"]).get("diagram") for q in rows if q["subject"] == "分布式计算"))
         self.assertTrue(any(json.loads(q["detail"]).get("context") for q in rows if q["subject"] == "分布式计算"))
+
+    def test_legacy_graphics_auto_grades_removed_but_finished_work_kept(self):
+        from cuoti.core.scheduler import grade_review
+        fresh = self.path.with_name("legacy-graphics.db")
+        db.init_db(fresh, with_demo=True)
+        c = db.get_conn(fresh)
+        self.addCleanup(c.close)
+        kg = KnowledgeGraph.load(c)
+        rows = c.execute(
+            "SELECT id,kp_primary FROM questions WHERE subject='计算机图形学' ORDER BY id"
+        ).fetchall()
+        self.assertEqual(len(rows), 11)
+        with c:
+            for row in rows:
+                grade_review(c, kg, row["kp_primary"], 3, row["id"])
+            c.execute("INSERT INTO settings VALUES(?, '1')", (courses.DEMO_PRACTICE_KEY,))
+            # Q183 有一条真实完成记录；其余只有旧版自动评分，应被识别并移除。
+            c.execute("INSERT INTO finished VALUES(?,?,?,?)",
+                      (db.now_str()[:10], rows[0]["id"], "计算机图形学", "{}"))
+        db.init_db(fresh, with_demo=True)
+        self.assertEqual([r[0] for r in c.execute("SELECT question_id FROM reviews")], [rows[0]["id"]])
+        self.assertEqual(c.execute("SELECT count(*) FROM finished").fetchone()[0], 1)
+
+    def test_exam_coverage_lists_remaining_points_and_updates(self):
+        from cuoti.core.scheduler import grade_review
+        fresh = self.path.with_name("coverage.db")
+        db.init_db(fresh, with_demo=True)
+        c = db.get_conn(fresh)
+        self.addCleanup(c.close)
+        kg = KnowledgeGraph.load(c)
+        subject = "计算机图形学"
+        study.save_goal(c, kg, subject, {"deadline": (date.today() + timedelta(days=5)).isoformat(),
+                                         "minutes": 30, "chapters": []})
+        plan = get_plan(c, kg, subject=subject, max_questions=4)
+        coverage = plan["coverage"]
+        self.assertEqual(coverage["unpracticed_count"], 11)
+        self.assertEqual(coverage["unpracticed_points"], 200)
+        paper = next(p for p in coverage["papers"] if p["paper"] == "作业 2 · 三维渲染与着色")
+        self.assertEqual(len(paper["unpracticed"]), 5)
+        self.assertEqual(sum(q["points"] for q in paper["unpracticed"]
+                             if q["title"] in ("Phong 光照模型计算", "深度缓冲与透视插值")), 40)
+        target = next(q for q in paper["unpracticed"] if q["title"] == "Phong 光照模型计算")
+        row = db.get_question(c, target["qid"])
+        grade_review(c, kg, row["kp_primary"], 3, target["qid"])
+        updated = get_plan(c, kg, subject=subject, max_questions=4)["coverage"]
+        self.assertEqual(updated["unpracticed_count"], 10)
+        self.assertEqual(updated["unpracticed_points"], 175)
+
+    def test_demo_api_answer_fixes_migrate_only_old_answers(self):
+        fresh = self.path.with_name("answer-fix.db")
+        db.init_db(fresh, with_demo=True)
+        c = db.get_conn(fresh)
+        self.addCleanup(c.close)
+        old = json.loads((courses.RESOURCE_DIR / "computer_graphics_2026.json").read_text(
+            encoding="utf-8"))
+        corrected = {(q["paper"], q["number"]): q for q in old["questions"]
+                     if (q["paper"], q["number"]) in courses.DEMO_ANSWER_OLD_HASHES}
+        with c:
+            c.execute("DELETE FROM settings WHERE k=?", (courses.DEMO_ANSWER_FIX_KEY,))
+            for (paper, number), item in corrected.items():
+                c.execute("""UPDATE questions SET answer='用户改过的答案', analysis='用户改过的解析'
+                             WHERE id=(SELECT qid FROM paper_items WHERE paper=? AND number=?)""",
+                          (paper, number))
+            # 再放一处旧答案，验证只迁移仍等于旧版原文的记录。
+            qid = c.execute("SELECT qid FROM paper_items WHERE paper=? AND number=?",
+                            ("作业 1 · 图形基础与变换", 3)).fetchone()[0]
+            c.execute("UPDATE questions SET answer=? WHERE id=?",
+                      ("(1) sx=(110-10)/(200-0)=0.5，sy=(70-10)/(100-0)=0.6。\n"
+                       "x_v=10+0.5x，y_v=10+0.6y。\n"
+                       "(2) (0,0)→(10,10)；(100,50)→(60,40)；(200,100)→(110,70)。\n"
+                       "(3) 不保持纵横比。窗口宽高比为 2，视口宽高比为 100/60=5/3，"
+                       "两个方向缩放比例不同，圆会变成横向拉伸的椭圆。", qid))
+        db.init_db(fresh, with_demo=True)
+        self.assertEqual(
+            db.get_question(c, qid)["answer"],
+            next(q["answer"] for q in old["questions"] if q["paper"] == "作业 1 · 图形基础与变换"
+                 and q["number"] == 3),
+        )
+        for (paper, number), item in corrected.items():
+            row = db.get_question(c, c.execute(
+                "SELECT qid FROM paper_items WHERE paper=? AND number=?", (paper, number)
+            ).fetchone()[0])
+            if (paper, number) != ("作业 1 · 图形基础与变换", 3):
+                self.assertEqual(row["answer"], "用户改过的答案")
+                self.assertEqual(row["analysis"], "用户改过的解析")
 
     def test_old_demo_uses_entry_and_refreshes_daily_plan(self):
         from unittest.mock import patch

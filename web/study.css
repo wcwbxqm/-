@@ -70,6 +70,15 @@
 #stQuestion .st-tools{margin-bottom:8px}
 #stQuestionHits:not(:empty){margin-top:15px}
 .st-doc{padding-top:4px;margin-top:6px}
+.st-pending{margin-top:8px;border-left:3px solid var(--amber);padding-left:9px}
+.st-coverage{grid-column:1/-1;margin-top:10px;border-top:1px solid var(--line);padding-top:10px}
+.st-coverage>summary{cursor:pointer;font-weight:700;color:var(--txt)}
+.st-coverage-paper{margin:8px 0 0 18px}
+.st-coverage-paper>summary{cursor:pointer;font-size:13px;color:var(--txt-2)}
+.coverage-q{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;width:100%;padding:9px 0;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--txt);text-align:left;cursor:pointer}
+.coverage-q:hover{background:var(--surface-2)}
+.coverage-q small{display:block;color:var(--muted);font-weight:400;margin-top:2px}
+.coverage-q>span:last-child{white-space:nowrap;color:var(--primary);font-weight:700}
 .st-detail>.st-tools{flex-wrap:wrap}
 @media(min-width:1121px){
   .st-matrix{max-height:72vh;overflow-y:auto}

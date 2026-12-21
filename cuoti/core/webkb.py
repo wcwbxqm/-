@@ -181,7 +181,8 @@ def insert_node(conn, subject, name, chapter="自定义", description="", aliase
     kid = "custom_" + secrets.token_hex(8)
     names = " ".join(aliases)
     conn.execute(
-        "INSERT INTO knowledge_points VALUES(?,?,?,?,?,?,?,?)",
+        "INSERT INTO knowledge_points(id,name,subject,stage,chapter,aliases,description,embedding) "
+        "VALUES(?,?,?,?,?,?,?,?)",
         (
             kid,
             name,

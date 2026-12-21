@@ -56,7 +56,8 @@ CREATE TABLE IF NOT EXISTS users(
 
 CREATE TABLE IF NOT EXISTS knowledge_points(
   id TEXT PRIMARY KEY, name TEXT, subject TEXT, stage TEXT, chapter TEXT,
-  aliases TEXT, description TEXT, embedding BLOB);
+  aliases TEXT, description TEXT, embedding BLOB,
+  course_generated INTEGER NOT NULL DEFAULT 0);
 
 CREATE TABLE IF NOT EXISTS kp_edges(
   src TEXT NOT NULL, dst TEXT NOT NULL, weight REAL DEFAULT 0.8,
@@ -170,6 +171,17 @@ def init_db(db_path: Path | str | None = None, reset: bool = False, *, with_demo
         conn.execute("ALTER TABLE course_topics ADD COLUMN evidence TEXT NOT NULL DEFAULT ''")
     if "confidence" not in topic_cols:
         conn.execute("ALTER TABLE course_topics ADD COLUMN confidence REAL")
+    if "verified" not in topic_cols:
+        conn.execute("ALTER TABLE course_topics ADD COLUMN verified INTEGER NOT NULL DEFAULT 1")
+    if "pending_reason" not in topic_cols:
+        conn.execute("ALTER TABLE course_topics ADD COLUMN pending_reason TEXT NOT NULL DEFAULT ''")
+    kp_cols = {r[1] for r in conn.execute("PRAGMA table_info(knowledge_points)")}
+    if "course_generated" not in kp_cols:
+        conn.execute("ALTER TABLE knowledge_points ADD COLUMN course_generated INTEGER NOT NULL DEFAULT 0")
+    conn.execute(
+        "UPDATE knowledge_points SET course_generated=1 WHERE id IN "
+        "(SELECT kp_id FROM course_topics WHERE owned=1 AND kp_id IS NOT NULL)"
+    )
     for table in ("llm_families", "llm_rubrics"):
         fields = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
         if "updated" not in fields:

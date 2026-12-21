@@ -26,7 +26,12 @@ CREATE TABLE IF NOT EXISTS course_topics(
   name TEXT NOT NULL, kp_id TEXT, description TEXT NOT NULL DEFAULT '',
   pages TEXT NOT NULL DEFAULT '[]', engine TEXT NOT NULL DEFAULT '',
   evidence TEXT NOT NULL DEFAULT '', confidence REAL,
+  verified INTEGER NOT NULL DEFAULT 1, pending_reason TEXT NOT NULL DEFAULT '',
   owned INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL, PRIMARY KEY(doc_id,name));
+CREATE TABLE IF NOT EXISTS course_analysis(
+  doc_id INTEGER PRIMARY KEY REFERENCES course_docs(id) ON DELETE CASCADE,
+  next_window INTEGER NOT NULL DEFAULT 0, total_windows INTEGER NOT NULL DEFAULT 0,
+  pages_done TEXT NOT NULL DEFAULT '[]', engine TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL);
 """
 
 # 旧题库把整门 408 子课程存成一个章节，仅为展示和选考范围细分，不改原图。
@@ -126,14 +131,16 @@ def analyze_work(conn, kg, subject, body):
 
 
 def records(conn, kg, subject, include_all=False):
-    # 一道错题有分问记录后，整题占位自动退出。样题仅在本人主动记录后出现。
+    # include_all=True 时与题库/考试计划共用全部课程题目；默认仍只列个人错题和笔记题。
+    # 一道错题有分问记录后，整题占位自动退出。
     rows = conn.execute("""
         SELECT q.id AS qid,q.stem,q.answer,q.analysis,q.kp_primary,q.source,q.error_cause,q.question_type,i.paper,i.detail,
                COALESCE(n.kp,q.kp_primary) AS kp,COALESCE(n.part,'整题') AS part,
                n.work,n.correction,COALESCE(n.updated,q.created_at) AS updated
         FROM questions q LEFT JOIN study_notes n ON n.qid=q.id
         LEFT JOIN paper_items i ON i.qid=q.id
-        WHERE q.subject=? AND (n.qid IS NOT NULL OR (q.source='user' AND (? OR q.question_type='错题')))
+        WHERE q.subject=? AND (? OR n.qid IS NOT NULL
+                               OR (q.source='user' AND q.question_type='错题'))
         ORDER BY i.paper IS NULL,i.paper,i.number,updated DESC,q.id,n.rowid""", (subject, int(include_all)))
     for row in rows:
         item = dict(row)
@@ -229,7 +236,7 @@ def overview(conn, kg, subject, *, include_questions=True):
         row["path"] = min(path)[-1] if path else [kid]
     papers = [r[0] for r in conn.execute("SELECT DISTINCT paper FROM paper_items WHERE subject=? ORDER BY paper", (subject,))]
     return {"topics": list(topics.values()), "papers": papers, "errors": errors, "goal": goal(conn, subject),
-            "questions": personal_items(conn, kg, subject) if include_questions else [],
+            "questions": personal_items(conn, kg, subject, include_bank=True) if include_questions else [],
             "subject": subject, "gate": gate, "model": llm.status()["enabled"]}
 
 
@@ -244,6 +251,62 @@ def goal(conn, subject):
         return None
     days = (date.fromisoformat(row["deadline"]) - date.today()).days
     return {**dict(row), "days": days, "chapters": json.loads(row["chapters"])}
+
+
+def exam_coverage(conn, kg, subject):
+    """按试卷列出考试范围内尚未练习或需巩固的题目及分值。"""
+    target = goal(conn, subject)
+    if not target:
+        return None
+    scope = set(target.get("chapters") or [])
+    rows = conn.execute("""
+        SELECT i.paper,i.number,i.detail,q.id,q.stem,q.answer,
+               r.grade,r.ts
+        FROM paper_items i JOIN questions q ON q.id=i.qid
+        LEFT JOIN reviews r ON r.id=(SELECT MAX(x.id) FROM reviews x
+                                     WHERE x.user_id=? AND x.question_id=q.id)
+        WHERE i.subject=? ORDER BY i.paper,i.number
+    """, (USER_ID, subject)).fetchall()
+    papers = {}
+    for row in rows:
+        if scope and row["paper"] not in scope:
+            continue
+        detail = json.loads(row["detail"] or "{}")
+        points = sum(detail.get("points") or [])
+        grade = row["grade"]
+        status = "passed" if grade is not None and grade >= 3 else (
+            "needs" if grade is not None else "unpracticed")
+        item = {
+            "qid": row["id"], "number": row["number"], "title": detail.get("title") or "",
+            "stem": row["stem"], "points": points, "status": status,
+            "missing": not (row["answer"] or "").strip(),
+            "source": detail.get("source") or "", "page": detail.get("page"),
+            "kp": "", "grade": grade,
+        }
+        paper = papers.setdefault(row["paper"], {"paper": row["paper"], "unpracticed": [],
+                                                  "needs": [], "passed": 0, "total_points": 0})
+        paper["total_points"] += points
+        if status == "unpracticed":
+            paper["unpracticed"].append(item)
+        elif status == "needs":
+            paper["needs"].append(item)
+        else:
+            paper["passed"] += 1
+    if not papers:
+        return None
+    output = []
+    for paper in papers.values():
+        paper["unpracticed_points"] = sum(q["points"] for q in paper["unpracticed"])
+        paper["needs_points"] = sum(q["points"] for q in paper["needs"])
+        output.append(paper)
+    return {
+        "papers": output,
+        "unpracticed_count": sum(len(p["unpracticed"]) for p in output),
+        "unpracticed_points": sum(p["unpracticed_points"] for p in output),
+        "needs_count": sum(len(p["needs"]) for p in output),
+        "needs_points": sum(p["needs_points"] for p in output),
+        "total_points": sum(p["total_points"] for p in output),
+    }
 
 
 def save_goal(conn, kg, subject, body):
