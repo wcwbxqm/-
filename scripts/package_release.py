@@ -9,6 +9,7 @@ OUT_DIR = ROOT / "dist"
 FILES = [
     "README.md",
     "启动.bat",
+    "启动局域网.bat",
     "run.py",
     ".gitignore",
     ".env.example",

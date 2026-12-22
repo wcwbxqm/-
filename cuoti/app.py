@@ -6,7 +6,9 @@ from __future__ import annotations
 import base64
 import json
 import mimetypes
+import os
 import re
+import socket
 import sys
 import uuid
 from datetime import datetime
@@ -1103,9 +1105,22 @@ def main():
     for uid in access.configure():
         access.profile.set(uid)
         init_db(with_demo=True)
-    with access.Server(("127.0.0.1", 8787), Handler) as server:
+    host = os.environ.get("CUOTI_WEB_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    try:
+        port = int(os.environ.get("CUOTI_WEB_PORT", "8787"))
+    except ValueError:
+        port = 8787
+    with access.Server((host, port), Handler) as server:
         lan = ai_api.start_background("0.0.0.0", 8788)
-        print("错题溯源 http://127.0.0.1:8787", flush=True)
+        if host in ("0.0.0.0", "::", "[::]"):
+            print(f"本机访问 http://127.0.0.1:{port}", flush=True)
+            try:
+                lan_ip = socket.gethostbyname(socket.gethostname())
+                print(f"局域网访问 http://{lan_ip}:{port}", flush=True)
+            except OSError:
+                pass
+        else:
+            print(f"错题溯源 http://{host}:{port}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

@@ -2,6 +2,10 @@
 setlocal
 chcp 65001 >nul
 cd /d "%~dp0"
+if /i "%~1"=="--lan" (
+  set "CUOTI_WEB_HOST=0.0.0.0"
+  set "CUOTI_WEB_ALLOW_HOSTS=*"
+)
 set "PY=python"
 if defined CONDA_PREFIX set "PY=%CONDA_PREFIX%\python.exe"
 if exist "%USERPROFILE%\miniconda3\envs\cuoti\python.exe" set "PY=%USERPROFILE%\miniconda3\envs\cuoti\python.exe"
@@ -31,6 +35,7 @@ if errorlevel 1 (
 if not exist "data\models\bge-small-zh-v1.5\config.json" echo [optional] BGE model folder not found: data\models\bge-small-zh-v1.5
 if not exist "models\latex\decoder.onnx" echo [optional] Formula weights not found: models\latex
 echo http://127.0.0.1:8787
+if /i "%~1"=="--lan" echo 局域网模式已开启，请使用启动日志中的局域网地址访问。
 echo Press Ctrl+C to stop.
 start "" cmd /c "timeout /t 3 >nul & start http://127.0.0.1:8787"
 "%PY%" run.py

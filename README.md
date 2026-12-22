@@ -45,6 +45,14 @@ python run.py
 
 装好依赖后也可以双击 `启动.bat`。它识别项目 `.venv`、常见的 `cuoti` 环境和终端当前的 Python。其他安装位置可以用环境变量 `CUOTI_PYTHON` 指定解释器路径。
 
+### 让其他电脑打开网页
+
+- 推荐双击 `启动局域网.bat`，或在终端运行 `python run.py --lan`。
+- 启动日志会打印“局域网访问 http://…”地址；让其他电脑连接同一局域网后，在浏览器打开该地址。
+- 首次运行 Windows 防火墙可能询问是否允许 Python 访问网络，选择允许；如果其他电脑打不开，检查两台电脑是否在同一网络、是否被防火墙拦截。
+- 页面仍使用同样的登录码；其他电脑登录后即可查看和操作。只建议在可信局域网内使用，不要直接暴露到公网。
+- 也可以手动设置 `CUOTI_WEB_HOST`、`CUOTI_WEB_PORT`、`CUOTI_WEB_ALLOW_HOSTS` 控制监听地址和允许访问的主机名。
+
 复习计划题目范围和排期自检：`python 复习计划自检.py`。月度演示数据：`python scripts/seed_long_term_usage.py --apply`，默认写入独立演示档案 `data/profiles/demo/app.db`，不会改写真实 `owner` 档案；写入前会备份目标档案。
 
 - 普通图片由 CPU 版 RapidOCR 读取。单条公式先裁剪，再勾选“单条公式图片转 LaTeX”。`prepare_models.py` 下载约 171 MiB 的专用 ONNX 权重并逐文件核对 SHA-256。已有四个原始权重文件时可用 `python scripts/prepare_models.py --source 文件夹`。

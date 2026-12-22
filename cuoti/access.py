@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
 import os
 import re
@@ -13,6 +14,7 @@ from collections import deque
 from contextvars import ContextVar
 from http.cookies import SimpleCookie
 from http.server import ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 profile = ContextVar("profile", default="owner")
 active = ContextVar("access", default="local")
@@ -157,10 +159,27 @@ def permit(key, maximum, seconds=60):
 
 
 def local_origin(handler):
-    host = handler.headers.get("Host", "").lower()
+    host = (handler.headers.get("Host") or "").strip().lower()
     port = handler.server.server_port
-    allowed = {f"127.0.0.1:{port}", f"localhost:{port}"}
-    return host in allowed and handler.headers.get("Origin", f"http://{host}") == f"http://{host}"
+    if not host or handler.headers.get("Origin", f"http://{host}") != f"http://{host}":
+        return False
+    if host in {f"127.0.0.1:{port}", f"localhost:{port}"}:
+        return True
+    configured = {
+        value.strip().lower() for value in os.getenv("CUOTI_WEB_ALLOW_HOSTS", "").split(",")
+        if value.strip()
+    }
+    if "*" in configured or host in configured:
+        return True
+    # 局域网 IP 直接访问时，允许同源的 Host / Origin。
+    try:
+        parsed = urlsplit("//" + host)
+        if parsed.port not in (None, port):
+            return False
+        address = ipaddress.ip_address(parsed.hostname or "")
+        return address.is_private or address.is_loopback
+    except ValueError:
+        return False
 
 
 def read_body(handler, limit):
