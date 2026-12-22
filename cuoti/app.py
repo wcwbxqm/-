@@ -648,7 +648,9 @@ class Handler(BaseHTTPRequestHandler):
                 subject = (qs.get("subject") or [""])[0].strip()
                 if subject:
                     plan = get_plan(
-                        conn, kg, subject=subject, max_questions=get_preferences(conn)["plan_per_subject"]
+                        conn, kg, subject=subject,
+                        max_questions=get_preferences(conn)["plan_per_subject"],
+                        generate_model=True,
                     )
                     due = due_items(conn, kg, subject=subject)
                     return self.json(
@@ -676,6 +678,7 @@ class Handler(BaseHTTPRequestHandler):
                             subject=subject,
                             refresh=refresh,
                             max_questions=get_preferences(conn)["plan_per_subject"],
+                            generate_model=True,
                         )
                     )
                 plans = _plans_by_subject(conn, kg, refresh=refresh)

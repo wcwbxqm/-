@@ -4,7 +4,7 @@ import json
 import os
 
 from . import llm, quality, webkb
-from .db import get_preferences
+from .db import USER_ID, get_preferences
 
 
 def _solve_again(subject, stem):
@@ -33,6 +33,101 @@ def answer_question(conn, kg, kp_id, stem):
         except (llm.LLMError, ValueError):
             pass
     return ""
+
+
+def generate_for_plan(conn, kg, kp_id, *, mastery=None):
+    """根据当前知识点、已有题目和近期表现生成一道新题，并保存到题库。"""
+    if not llm.status().get("enabled"):
+        return None
+    node = kg.node(kp_id)
+    subject, name = node.get("subject", ""), node.get("name", kp_id)
+    if not subject:
+        return None
+    prefs = get_preferences(conn)
+    existing = []
+    for row in conn.execute(
+        "SELECT stem FROM questions WHERE subject=? AND (kp_primary=? OR kp_tags LIKE ?) "
+        "ORDER BY rowid DESC LIMIT 8",
+        (subject, kp_id, f'%"{kp_id}"%'),
+    ):
+        text = (row[0] or "").strip()
+        if text:
+            existing.append(text[:320])
+    # 再带一部分同科目近期题目，避免模型只围绕单个知识点出题。
+    for row in conn.execute(
+        "SELECT stem FROM questions WHERE subject=? ORDER BY rowid DESC LIMIT 12", (subject,)
+    ):
+        text = (row[0] or "").strip()
+        if text and text[:320] not in existing:
+            existing.append(text[:320])
+        if len(existing) >= 12:
+            break
+    recent = [
+        {"grade": row[0], "date": (row[1] or "")[:10]}
+        for row in conn.execute(
+            "SELECT grade,ts FROM reviews WHERE user_id=? AND kp_id=? "
+            "ORDER BY ts DESC,id DESC LIMIT 5",
+            (USER_ID, kp_id),
+        )
+    ]
+    payload = {
+        "subject": subject,
+        "topic": name,
+        "chapter": node.get("chapter", ""),
+        "description": node.get("description", ""),
+        "mastery": mastery,
+        "focus": prefs["focus"],
+        "preferences": prefs["study_prompt"],
+        "existing_questions": existing,
+        "recent_reviews": recent,
+    }
+    system = (
+        "你是课程助教。请根据给定知识点、已有题目和近期表现，独立设计一道新的、可独立作答的练习题。"
+        "题目必须与已有题目不同，不得依赖原题编号、图片或未给出的材料；不要只要求复述定义。"
+        "难度匹配当前掌握度，题型可以是计算、简答、判断或综合应用。"
+        "同时给出完整参考答案和简明解析，答案必须足够完整，学生看到答案后可以直接核对。"
+        "answer 只写最终结论或分问结论，不要写推理过程、自问自答、‘更准确地说’或问号；推理放在 analysis。"
+        "只返回 JSON："
+        '{"stem":"题干","answer":"完整参考答案","analysis":"简明解析","difficulty":0.5,'
+        '"error_type":"概念性错误"}。题干和答案不要包含“见原题”之类的引用。'
+    )
+    try:
+        data = llm.chat_json(system, json.dumps(payload, ensure_ascii=False),
+                             temperature=0.7, max_tokens=1800)
+        q = quality.Exercise.model_validate(data).model_dump()
+    except (llm.LLMError, ValueError):
+        return None
+    stem, answer = (q.get("stem") or "").strip(), (q.get("answer") or "").strip()
+    if not stem or not answer:
+        return None
+    if quality.check_answer(stem, answer) == "冲突":
+        return None
+    if quality.repeated(conn, subject, kp_id, stem):
+        return None
+    try:
+        from .entry import create_question
+
+        result = create_question(
+            conn,
+            {
+                "subject": subject,
+                "stem": stem,
+                "answer": answer,
+                "analysis": q.get("analysis", ""),
+                "kp_ids": [kp_id],
+                "question_type": "普通题",
+                "difficulty": q.get("difficulty", 0.5),
+                "error_type": q.get("error_type", "概念性错误"),
+                "engine": "llm-plan",
+                "ocr_engine": "llm",
+            },
+            kg=kg,
+        )
+    except (ValueError, OSError):
+        return None
+    if result.get("duplicate"):
+        return None
+    return result.get("qid")
 
 
 def generate_question(conn, kg, kp_id):

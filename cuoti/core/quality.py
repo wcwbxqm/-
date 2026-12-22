@@ -26,6 +26,7 @@ class Strict(BaseModel):
 class Exercise(Strict):
     stem: str = Field(min_length=6, max_length=1500)
     answer: str = Field(min_length=1, max_length=1800)
+    analysis: str = Field(default="", max_length=1800)
     difficulty: float = Field(ge=0.2, le=0.95)
     error_type: Error
 

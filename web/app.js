@@ -1568,7 +1568,7 @@ async function renderGraph(view) {
    5. 复习计划
    ========================================================= */
 function kindPill(kind) {
-  const cls = { '补漏': 'red', '巩固': 'amber', '重做': 'violet', '新练': 'cyan' }[kind] || '';
+  const cls = { '补漏': 'red', '巩固': 'amber', '重做': 'violet', '新练': 'cyan', '模型新题': 'cyan' }[kind] || '';
   return `<span class="pill ${cls}">${esc(kind)}</span>`;
 }
 
@@ -1599,7 +1599,7 @@ async function renderReview(view) {
     </a>`).join('') : '';
   view.innerHTML = `
     <div class="review-head" style="margin-bottom:14px">
-      <div><h3>复习安排</h3><p class="hint">${course.length ? esc(subject)+' · 课程题目 '+course.length+' 道' : '按记忆状态和先修关系排列'}</p></div>
+      <div><h3>复习安排</h3><p class="hint">${course.length ? esc(subject)+' · 课程题目 '+course.length+' 道' : '按记忆状态和先修关系排列'}${App.state?.llm?.enabled?' · 模型会按薄弱点补充新题':''}</p></div>
       <div class="seg" id="rSeg">
         ${subjects.map((s) => `<button type="button" data-v="${esc(s)}" class="${subject === s ? 'on' : ''}">${esc(s)}</button>`).join('')}
       </div>

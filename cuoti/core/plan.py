@@ -19,12 +19,14 @@ from .db import USER_ID, days_between, get_preferences, mastery_map, now_str, re
 from .personal import parameters
 from .kg import KnowledgeGraph
 from .quality import check_answer
-from .question_gen import generate_question
+from .question_gen import generate_for_plan, generate_question
 from .scheduler import due_items
 from .study import exam_coverage
+from . import llm
 
 MAX_QUESTIONS = 8
 MAX_KPS = 6
+MAX_MODEL_QUESTIONS_PER_DAY = 2
 
 
 def _rows(conn: sqlite3.Connection, kp_id: str, subject: str = "", allow_seed: bool = True) -> list[dict]:
@@ -158,6 +160,43 @@ def _task_from(
     }
 
 
+def _generate_exam_questions(conn, kg, subject, target, topics, m, today):
+    """模型按当天薄弱知识点补充少量新题，答案直接保存到题库。"""
+    if not llm.status().get("enabled"):
+        return 0
+    used = {}
+    for row in conn.execute(
+        "SELECT kp_primary,COUNT(*) FROM questions WHERE subject=? AND engine='llm-plan' "
+        "AND date(created_at)=? GROUP BY kp_primary", (subject, today)
+    ):
+        used[row[0]] = int(row[1])
+    total = conn.execute(
+        "SELECT COUNT(*) FROM questions WHERE subject=? AND engine='llm-plan' "
+        "AND date(created_at)=?", (subject, today)
+    ).fetchone()[0]
+    remaining = max(0, MAX_MODEL_QUESTIONS_PER_DAY - int(total))
+    if remaining <= 0:
+        return 0
+    chapters = set(target.get("chapters") or [])
+    eligible = [t for t in topics.values() if not chapters or t["chapter"] in chapters]
+    eligible.sort(key=lambda t: (
+        float(t.get("mastery") if t.get("mastery") is not None else 0.5),
+        -int(t.get("errors") or 0), -int(t.get("misses") or 0), str(t.get("id")),
+    ))
+    made = 0
+    for t in eligible:
+        if made >= remaining:
+            break
+        kid = t["id"]
+        if used.get(kid):
+            continue
+        qid = generate_for_plan(conn, kg, kid, mastery=t.get("mastery"))
+        if qid:
+            made += 1
+            used[kid] = 1
+    return made
+
+
 def build_plan(
     conn: sqlite3.Connection,
     kg: KnowledgeGraph,
@@ -275,6 +314,24 @@ def build_plan(
     return {"date": today, "created_at": now_str(), "tasks": tasks}
 
 
+def _ensure_model_questions(conn, kg, subject, user_id, today):
+    """在用户打开具体科目的复习计划时补充新题，避免所有科目同时调用模型。"""
+    if not subject or not llm.status().get("enabled"):
+        return
+    if conn.execute(
+        "SELECT COUNT(*) FROM questions WHERE subject=? AND engine='llm-plan' AND date(created_at)=?",
+        (subject, today),
+    ).fetchone()[0] >= MAX_MODEL_QUESTIONS_PER_DAY:
+        return
+    from .study import overview
+
+    data = overview(conn, kg, subject, include_questions=False)
+    topics = {v["id"]: v for v in data["topics"]}
+    goal_row = data.get("goal") or {}
+    target = {"chapters": goal_row.get("chapters") or []}
+    _generate_exam_questions(conn, kg, subject, target, topics, mastery_map(conn, user_id), today)
+
+
 def get_plan(
     conn: sqlite3.Connection,
     kg: KnowledgeGraph,
@@ -283,9 +340,12 @@ def get_plan(
     max_questions: int = MAX_QUESTIONS,
     subject: str = "",
     variant: int = 0,
+    generate_model: bool = False,
 ) -> dict:
     today = datetime.now().strftime("%Y-%m-%d")
     cache_key = f"{today}|{subject}" if subject else today
+    if generate_model:
+        _ensure_model_questions(conn, kg, subject, user_id, today)
     if refresh:
         conn.execute("DELETE FROM plans WHERE user_id=? AND date=?", (user_id, cache_key))
         conn.commit()
@@ -400,6 +460,11 @@ def exam_plan(conn, kg, subject, target, user_id, today, daily_limit=0):
             history.pop(row[0], None)
     choose = {}
     missing = set()
+    generated_ids = {
+        row[0] for row in conn.execute(
+            "SELECT id FROM questions WHERE subject=? AND engine='llm-plan'", (subject,)
+        )
+    }
     for e in records(conn, kg, subject, include_all=True):
         qid, kid = e["qid"], e["kp"]
         if target["chapters"] and e["chapter"] not in target["chapters"]:
@@ -418,6 +483,8 @@ def exam_plan(conn, kg, subject, target, user_id, today, daily_limit=0):
             continue
         # 近期未通过、首次练习、到期巩固和临考回看，分别按题目自身记录判断。
         bucket = (4 if last["grade"] <= 2 else 2 if overdue else 1) if last else 3
+        if not last and qid in generated_ids:
+            bucket = 5
         score = (bucket, e["score"] if not daily else 0, min(row["errors"], 4),
                  -(row["mastery"] if row["mastery"] is not None else .5))
         if qid not in choose or score > choose[qid][0]:
@@ -432,8 +499,13 @@ def exam_plan(conn, kg, subject, target, user_id, today, daily_limit=0):
             reason = e["chapter"]
         if q.get("paper_item"):
             reason = f"{e['chapter']} 第 {q['paper_item']['number']} 题 · {e['score']} 分"
-        kind = {4: "再次练习", 3: "首次练习", 2: "到期复习", 1: "考前回顾"}[score[0]]
-        candidates.append((score, _task_from(q, kg, m, kind, reason)))
+        kind = {4: "再次练习", 3: "首次练习", 2: "到期复习", 1: "考前回顾", 5: "模型新题"}[score[0]]
+        task = _task_from(q, kg, m, kind, reason)
+        if qid in generated_ids:
+            task["kind"] = "模型新题"
+            task["reason"] = "模型根据当前薄弱点补充的新题，答案已补全"
+            task["verification"] = "模型生成答案"
+        candidates.append((score, task))
     candidates.sort(key=lambda pair: pair[0], reverse=True)
     # 仅将有独立错误记录、范围内且有题可做的先修知识点前移。
     pending = defaultdict(list)

@@ -153,6 +153,43 @@ class CourseTest(unittest.TestCase):
                 self.assertEqual(row["answer"], "用户改过的答案")
                 self.assertEqual(row["analysis"], "用户改过的解析")
 
+    def test_review_plan_generates_and_saves_model_questions(self):
+        from unittest.mock import patch
+        from cuoti.core import llm
+
+        self.install()
+        before = self.c.execute("SELECT COUNT(*) FROM questions WHERE subject=?", (SUB,)).fetchone()[0]
+
+        def fake(system, payload, **kwargs):
+            topic = json.loads(payload)["topic"]
+            return {
+                "stem": f"请说明{topic}的核心思路，并举一个应用场景。",
+                "answer": f"{topic}的完整参考答案。",
+                "analysis": "先说明定义，再说明应用场景。",
+                "difficulty": 0.6,
+                "error_type": "概念性错误",
+            }
+
+        with patch.object(llm, "status", return_value={"enabled": True}), \
+                patch.object(llm, "chat_json", side_effect=fake):
+            plan = get_plan(self.c, self.kg, subject=SUB, max_questions=4, generate_model=True)
+        generated = [t for t in plan["tasks"] if t["kind"] == "模型新题"]
+        self.assertEqual(len(generated), 2)
+        self.assertTrue(all(t["answer"].endswith("完整参考答案。") for t in generated))
+        self.assertEqual(self.c.execute(
+            "SELECT COUNT(*) FROM questions WHERE subject=?", (SUB,)
+        ).fetchone()[0], before + 2)
+        rows = self.c.execute(
+            "SELECT question_type,engine,answer,analysis FROM questions WHERE subject=? AND engine='llm-plan'",
+            (SUB,),
+        ).fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(r["question_type"] == "普通题" and r["answer"] and r["analysis"] for r in rows))
+        with patch.object(llm, "status", return_value={"enabled": True}), \
+                patch.object(llm, "chat_json") as model:
+            get_plan(self.c, self.kg, subject=SUB, max_questions=4, generate_model=True)
+        model.assert_not_called()
+
     def test_old_demo_uses_entry_and_refreshes_daily_plan(self):
         from unittest.mock import patch
         from cuoti.core import entry

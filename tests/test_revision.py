@@ -587,7 +587,8 @@ class HttpTest(unittest.TestCase):
             saved.add(response["question"]["id"])
         self.assertEqual(len(saved), 11)
         self.assertTrue(call("/api/questions", body)["duplicate"])
-        plan = call("/api/review/today" + params)["plan"]
+        with patch.object(llm, "status", return_value={"enabled": False}):
+            plan = call("/api/review/today" + params)["plan"]
         self.assertEqual({q["qid"] for q in plan["course_items"]}, saved)
         daily_limit = call("/api/settings/preferences")["preferences"]["plan_per_subject"]
         self.assertEqual(sum(q["today"] for q in plan["course_items"]), daily_limit)
@@ -595,7 +596,8 @@ class HttpTest(unittest.TestCase):
         task = call("/api/study/task" + params + "&" + urlencode(dict(qid=other["qid"], kp=other["kp"])))
         self.assertTrue(task["personal"])
         call("/api/review/grade", dict(question_id=other["qid"], kp_id=other["kp"], grade=3, personal=True))
-        updated = call("/api/review/today" + params)["plan"]
+        with patch.object(llm, "status", return_value={"enabled": False}):
+            updated = call("/api/review/today" + params)["plan"]
         self.assertEqual([q["qid"] for q in updated["course_items"] if q["grade"] == 3], [other["qid"]])
         self.assertEqual(len(updated["course_items"]), 11)
         self.assertNotIn(subject, self.call("/api/state", token=self.second)["subjects"])
